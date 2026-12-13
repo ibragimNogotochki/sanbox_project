@@ -1,0 +1,107 @@
+#pragma once
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace sandbox::detail {
+class Handle {
+  public:
+    explicit Handle(HANDLE h = nullptr) : h_(h) {}
+    ~Handle() {
+        reset();
+    }
+    Handle(const Handle &) = delete;
+    Handle &operator=(const Handle &) = delete;
+    Handle(Handle &&other) noexcept : h_(other.release()) {}
+    Handle &operator=(Handle &&other) noexcept {
+        if (this != &other)
+            reset(other.release());
+        return *this;
+    }
+    HANDLE get() const {
+        return h_;
+    }
+    HANDLE *address() {
+        return &h_;
+    }
+    HANDLE release() {
+        HANDLE h = h_;
+        h_ = nullptr;
+        return h;
+    }
+    void reset(HANDLE h = nullptr) {
+        if (h_ && h_ != INVALID_HANDLE_VALUE)
+            CloseHandle(h_);
+        h_ = h;
+    }
+
+  private:
+    HANDLE h_;
+};
+class LocalMemory {
+  public:
+    explicit LocalMemory(void *p = nullptr) : p_(p) {}
+    ~LocalMemory() {
+        reset();
+    }
+    LocalMemory(const LocalMemory &) = delete;
+    LocalMemory &operator=(const LocalMemory &) = delete;
+    void reset(void *p = nullptr) {
+        if (p_)
+            LocalFree(p_);
+        p_ = p;
+    }
+    void *get() const {
+        return p_;
+    }
+
+  private:
+    void *p_;
+};
+class SecureString {
+  public:
+    std::wstring value;
+    SecureString() = default;
+    SecureString(const SecureString &) = delete;
+    SecureString &operator=(const SecureString &) = delete;
+    SecureString(SecureString &&other) noexcept : value(std::move(other.value)) {}
+    SecureString &operator=(SecureString &&other) noexcept {
+        if (this != &other) {
+            if (!value.empty())
+                SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t));
+            value = std::move(other.value);
+        }
+        return *this;
+    }
+    ~SecureString() {
+        if (!value.empty())
+            SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t));
+    }
+};
+void win_check(bool value, const std::string &operation);
+void enable_privilege(const wchar_t *name);
+std::string sid_string(PSID sid);
+std::vector<unsigned char> sid_bytes(const std::string &sid);
+std::string account_sid(const std::string &name);
+void secure_named_object(const std::wstring &path, const std::wstring &sddl, bool file = false);
+void secure_handle(HANDLE handle, const std::wstring &sddl);
+std::wstring security_descriptor(const std::string &sid, bool pipe, bool directory, bool traverse_only = false);
+std::wstring security_descriptor_admin();
+std::wstring environment_block(const LaunchContext &context, const std::string &identity);
+std::wstring windows_command_line(const std::string &executable, const std::vector<std::string> &args);
+std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid);
+Handle restricted_token(const RunnerConfig &config);
+bool is_system();
+void verify_low_integrity(HANDLE token);
+} // namespace sandbox::detail
+#endif
