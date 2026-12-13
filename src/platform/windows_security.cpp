@@ -178,26 +178,6 @@ void secure_named_object(const std::wstring &path, const std::wstring &sddl, boo
     if (code != ERROR_SUCCESS)
         throw Error(process_error("SetNamedSecurityInfo", code));
 }
-void secure_handle(HANDLE handle, const std::wstring &sddl) {
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
-        win_check(false, "ConvertStringSecurityDescriptorToSecurityDescriptor");
-    LocalMemory memory(descriptor);
-    BOOL present = FALSE, defaulted = FALSE;
-    PACL dacl = nullptr, sacl = nullptr;
-    if (!GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted))
-        win_check(false, "GetSecurityDescriptorDacl");
-    if (!GetSecurityDescriptorSacl(descriptor, &present, &sacl, &defaulted))
-        win_check(false, "GetSecurityDescriptorSacl");
-    SECURITY_INFORMATION flags = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-    if (sacl) {
-        enable_privilege(SE_SECURITY_NAME);
-        flags |= LABEL_SECURITY_INFORMATION;
-    }
-    auto code = SetSecurityInfo(handle, SE_KERNEL_OBJECT, flags, nullptr, nullptr, dacl, sacl);
-    if (code != ERROR_SUCCESS)
-        throw Error(process_error("SetSecurityInfo", code));
-}
 std::string validate_command_path(const std::string &command, const std::vector<std::string> &roots,
                                   bool linux_development) {
     if (linux_development)

@@ -57,8 +57,8 @@ PipePair pipe(const std::wstring &sddl, bool child_read) {
     PipePair p;
     p.read.reset(read);
     p.write.reset(write);
-    secure_handle(p.read.get(), sddl);
-    secure_handle(p.write.get(), sddl);
+    // CreatePipe applies the descriptor to the pipe object. Its returned handles are read/write-only and
+    // do not grant WRITE_DAC; reapplying the same descriptor with SetSecurityInfo fails with access denied.
     if (!SetHandleInformation(child_read ? p.read.get() : p.write.get(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
         win_check(false, "SetHandleInformation pipe");
     return p;

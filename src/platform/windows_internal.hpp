@@ -94,7 +94,6 @@ std::string sid_string(PSID sid);
 std::vector<unsigned char> sid_bytes(const std::string &sid);
 std::string account_sid(const std::string &name);
 void secure_named_object(const std::wstring &path, const std::wstring &sddl, bool file = false);
-void secure_handle(HANDLE handle, const std::wstring &sddl);
 std::wstring security_descriptor(const std::string &sid, bool pipe, bool directory, bool traverse_only = false);
 std::wstring security_descriptor_admin();
 std::wstring environment_block(const LaunchContext &context, const std::string &identity);

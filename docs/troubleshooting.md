@@ -87,7 +87,7 @@ Get-Content C:\ProgramData\Sandbox\sandbox.log -Tail 30
 .\scripts\windows-smoke.ps1 -BuildDir .\build-vs -Setup -StrictOnly -ConfirmDisposableVM
 ```
 
-Если `ping` работает, но команда возвращает `internal_error`, ищите причину в поле `error` и логе службы. Если служба была установлена из другого каталога сборки, проверьте `sc.exe qc SandboxRunner`: `--install` не меняет путь уже зарегистрированной службы.
+Если `ping` работает, но команда возвращает `internal_error`, ищите причину в поле `error` и логе службы. Если там `SetSecurityInfo: 5 Access is denied`, обновите сборку: старые версии повторно применяли ACL к дескрипторам `CreatePipe`, которые не имеют права `WRITE_DAC`. Теперь ACL и Low SACL задаются при создании pipe. Если служба была установлена из другого каталога сборки, проверьте `sc.exe qc SandboxRunner`: `--install` не меняет путь уже зарегистрированной службы.
 
 ## `CreateProcessAsUser`: 1314 / 5
 
