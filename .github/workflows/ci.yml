@@ -118,6 +118,10 @@ jobs:
           } catch {
             $log = 'C:\ProgramData\Sandbox\sandbox.log'
             if (Test-Path $log) { Get-Content $log -Tail 30 }
+            $diagnostic = @(& ./build/Release/sandboxctl.exe --json run --profile jit-friendly --exe cmd.exe --arg /c --arg exit --arg 42 2>&1)
+            $diagnosticText = $diagnostic -join [Environment]::NewLine
+            Write-Host "jit-friendly diagnostic: $diagnosticText"
             Write-Host "::error::$($_.Exception.Message -replace '\r?\n', ' ' -replace '%', '%25')"
+            if ($diagnosticText) { Write-Host "::warning::$($diagnosticText -replace '\r?\n', ' ' -replace '%', '%25')" }
             exit 1
           }

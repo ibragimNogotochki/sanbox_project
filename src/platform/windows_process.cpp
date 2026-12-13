@@ -345,6 +345,13 @@ RunResult launch_native(const LaunchContext &context) {
     auto output = pipe(descriptor, false);
     auto errors = pipe(descriptor, false);
     std::array<HANDLE, 3> handles{input.read.get(), output.write.get(), errors.write.get()};
+    for (auto handle : handles) {
+        DWORD flags = 0;
+        if (!GetHandleInformation(handle, &flags))
+            win_check(false, "GetHandleInformation payload pipe");
+        if (!(flags & HANDLE_FLAG_INHERIT))
+            throw Error("payload pipe handle is not inheritable");
+    }
     bool job_attribute = true, child_attribute = context.profile.child_policy, win32k = context.profile.disable_win32k;
     DWORD last = 0;
     PROCESS_INFORMATION pi{};
@@ -398,7 +405,7 @@ RunResult launch_native(const LaunchContext &context) {
         auto application = wide_from_utf8(executable);
         auto work = (context.run_root / L"work").wstring();
         if (CreateProcessAsUserW(token.get(), application.c_str(), command.data(), nullptr, nullptr, TRUE,
-                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW |
+                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS |
                                      CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
                                  environment.data(), work.c_str(), &si.StartupInfo, &pi)) {
             process.reset(pi.hProcess);
