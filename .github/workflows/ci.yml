@@ -1,0 +1,47 @@
+name: SandboxRunner CI
+on:
+  push:
+  pull_request:
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j 2
+      - name: Tests (Linux development backend)
+        run: ctest --test-dir build --output-on-failure
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        compiler: [msvc, clang-cl]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure
+        shell: pwsh
+        run: |
+          if ('${{ matrix.compiler }}' -eq 'clang-cl') {
+            cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release
+          } else {
+            cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
+          }
+      - name: Build
+        run: cmake --build build -j 2
+      - name: Unit and safe tests (VM-only integration skipped)
+        run: ctest --test-dir build --output-on-failure
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-windows-${{ matrix.compiler }}
+          path: |
+            build/sandbox.dll
+            build/sandbox.lib
+            build/sandboxctl.exe
+            build/SandboxService.exe
+            build/sandboxgui.exe
+            build/profiles.json
+            build/config.example.json

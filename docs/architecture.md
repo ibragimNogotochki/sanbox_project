@@ -1,0 +1,50 @@
+# Архитектура
+
+## Компоненты
+
+- `sandbox.dll`: публичный `ISandboxRunner`, `RunRequest`, `RunResult`, профили, JSON/CRC, контроллер очереди и истории.
+- `sandboxctl.exe`: клиент; по умолчанию Windows named pipe, Linux — явно не изолирующий локальный backend.
+- `sandboxgui.exe`: нативный Windows GUI-контроллер; использует тот же named pipe/`ISandboxRunner`, выполняет запросы в фоновых потоках и не запускает payload напрямую. Модель формы/форматирования тестируется на Linux без открытия окна.
+- `SandboxService.exe`: SCM-служба LocalSystem; установка/удаление/старт/стоп, `--setup`, `--console` для диагностики.
+- `src/platform/windows_*`: токен/identity, DACL/SACL, Job Object, process attributes, pipes, watchdog, метрики.
+- `src/platform/posix.cpp`: development backend для Linux (`fork/exec/poll`, `setrlimit`, process group); не используется на Windows и не является границей доверия.
+
+## Доверенная граница
+
+Клиент полу-доверенный. Он не передаёт токен, SID, whitelist, рабочий каталог или environment. Служба валидирует JSON, whitelist профилей, числовые диапазоны, длину команды/аргументов/stdin, UUID и путь. `CreateProcessAsUserW` вызывается с явным `lpApplicationName`; `system()`/`cmd /c` не используются контроллером. `cmd.exe` может быть явно запрошен клиентом как payload.
+
+Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CLIENTS`, DACL SYSTEM/Administrators и опциональная локальная группа `SandboxRunnerClients` (только чтение/запись, без FILE_CREATE_PIPE_INSTANCE). Протокол: `SBX1` (4 байта), длина payload big-endian (4), CRC32 (4), JSON payload (до 16 МиБ). JSON отклоняет неизвестные поля, дубликаты ключей, отрицательные/дробные лимиты, некорректный UTF-8 и глубину >32. CRC не является аутентификацией; её роль — обнаружение повреждения, авторизация выполняется DACL.
+
+## Порядок Windows-запуска
+
+1. Валидация запроса, профиля и канонического пути; пользовательский EXE копируется в per-run `work`.
+2. `runs/<UUID>/{work,tmp,out}`, защищённый DACL, Low SACL; родитель `runs` доступен sandbox-пользователю только для traverse.
+3. `LogonUserW(LOGON32_LOGON_BATCH)` для отдельной учётки, `DuplicateTokenEx(TokenPrimary)`.
+4. `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE|LUA_TOKEN)` с restricting SID sandbox-пользователя, Everyone, Authenticated Users и Users (чтобы читать системные Microsoft-образы); опасные привилегии удаляются явно.
+5. `SetTokenInformation(TokenIntegrityLevel=Low)` + `GetTokenInformation` sanity check.
+6. Безымянный Job Object: active=1, process/job commit, process user time, priority, kill-on-close, CPU hard cap, UI restrictions, 90% memory notification.
+7. IO completion port, ассоциация с Job Object.
+8. stdio pipes с DACL sandbox SID и Low SACL; в `STARTUPINFOEX` наследуются только три нужных handle.
+9. `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, `HANDLE_LIST`, `JOB_LIST`, отдельный `CHILD_PROCESS_POLICY` для strict.
+10. `CreateProcessAsUserW(CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT)`.
+11. `IsProcessInJob`/`AssignProcessToJobObject` до `ResumeThread`; проверка Low IL самого процесса.
+12. Watchdog: wall clock, output cap, cancellation, Job notifications; `TerminateJobObject` при триггере.
+13. Job accounting/`GetProcessTimes`, stdout/stderr, очистка каталога; handles закрываются в RAII-порядке.
+
+`JOB_LIST` включается при поддержке ОС. Если атрибут не поддерживается, используется `AssignProcessToJobObject` до ResumeThread; предупреждение фиксируется в результате. `CREATE_SUSPENDED` закрывает окно до первого исполнения payload.
+
+## Очередь, отмена и история
+
+По умолчанию 4 параллельных запуска; остальные ожидают condition variable. `cancel` помечает активный или queued UUID, watchdog убивает Job. `shutdown()` службы отменяет все активные и queued запуски. История ограничена 100 результатами и 16 МиБ output data в памяти; старые записи могут сохранять только метрики/refs; `inspect` без ID возвращает summaries без output data, `inspect ID` возвращает полный результат. После перезапуска службы история теряется. `clean` без ID удаляет только stale UUID-каталоги, не активные запуски.
+
+## Файлы и очистка
+
+`work` — текущий каталог payload, `tmp` — `TEMP/TMP`, `out` — служебные stdout/stderr, доступный только SYSTEM/администраторам (payload не может подменить файлы через symlink). `USERPROFILE/APPDATA/LOCALAPPDATA` указывают на защищённый `C:\ProgramData\Sandbox\profile`, недоступный payload на запись. `HOME` указывает на `work`. После завершения stdout/stderr записываются в `out` (если каталог не был удалён payload), затем весь `runs/<UUID>` удаляется. `ref` остаётся логическим; данные доступны в JSON. При удержании файлов Windows делает повторные попытки и `MoveFileEx(MOVEFILE_DELAY_UNTIL_REBOOT)` как последний рубеж; результат помечается `internal_error`, если очистка отложена.
+
+## Ограничения реализации
+
+- Сеть не блокируется автоматически. Скрипт firewall опционален; в результате есть предупреждение.
+- Нет AppContainer/LPAC/Hyper-V, GUI, GPU, x86/ARM64 payload.
+- История не персистентна; лог ротируется на 1 МиБ + `.1`. Security/service-события также отправляются в Windows Event Log (Application/SandboxRunner).
+- `HKCU`/профиль пользователя не выгружаются и не очищаются явно после каждого запуска; `USERPROFILE`/APPDATA указывают в защищённый каталог.
+- Windows runtime/VM-приёмка не выполнялась в Linux-среде разработки; CI собирает Windows, но security-тесты запускаются только в VM.

@@ -1,0 +1,541 @@
+#ifdef _WIN32
+#include "sandbox/sandbox.hpp"
+#include "../internal.hpp"
+#include "windows_internal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <thread>
+#include <vector>
+
+#include <jobapi.h>
+
+namespace sandbox::detail {
+namespace {
+struct AttributeList {
+    std::vector<unsigned char> memory;
+    LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
+    ~AttributeList() {
+        if (list)
+            DeleteProcThreadAttributeList(list);
+    }
+    void init(DWORD count) {
+        SIZE_T size = 0;
+        if (!InitializeProcThreadAttributeList(nullptr, count, 0, &size) && GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+            win_check(false, "InitializeProcThreadAttributeList size");
+        memory.resize(size);
+        list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(memory.data());
+        if (!InitializeProcThreadAttributeList(list, count, 0, &size))
+            win_check(false, "InitializeProcThreadAttributeList");
+    }
+    bool update(DWORD_PTR attribute, void *value, SIZE_T size) {
+        return UpdateProcThreadAttribute(list, 0, attribute, value, size, nullptr, nullptr) != 0;
+    }
+};
+struct PipePair {
+    Handle read;
+    Handle write;
+};
+PipePair pipe(const std::wstring &sddl, bool child_read) {
+    enable_privilege(SE_SECURITY_NAME);
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
+        win_check(false, "pipe security descriptor");
+    LocalMemory memory(descriptor);
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = descriptor;
+    sa.bInheritHandle = FALSE;
+    HANDLE read = nullptr, write = nullptr;
+    if (!CreatePipe(&read, &write, &sa, 65536))
+        win_check(false, "CreatePipe");
+    PipePair p;
+    p.read.reset(read);
+    p.write.reset(write);
+    secure_handle(p.read.get(), sddl);
+    secure_handle(p.write.get(), sddl);
+    if (!SetHandleInformation(child_read ? p.read.get() : p.write.get(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
+        win_check(false, "SetHandleInformation pipe");
+    return p;
+}
+std::uint64_t filetime_ms(const FILETIME &value) {
+    ULARGE_INTEGER n{};
+    n.LowPart = value.dwLowDateTime;
+    n.HighPart = value.dwHighDateTime;
+    return n.QuadPart / 10000;
+}
+std::uint64_t large_ms(LARGE_INTEGER value) {
+    return static_cast<std::uint64_t>(value.QuadPart) / 10000;
+}
+void set_reason(RunResult &result, Reason reason) {
+    if (result.reason == Reason::Exit)
+        result.reason = reason;
+}
+void warn(RunResult &result, const std::string &message) {
+    if (std::find(result.warnings.begin(), result.warnings.end(), message) == result.warnings.end())
+        result.warnings.push_back(message);
+}
+void optional(RunResult &result, const std::string &name, DWORD code) {
+    warn(result, name + " not applied: " + std::to_string(code));
+}
+DWORD64 mitigations(const Profile &profile, bool win32k) {
+    DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |
+                    PROCESS_CREATION_MITIGATION_POLICY_DEP_ATL_THUNK_ENABLE |
+                    PROCESS_CREATION_MITIGATION_POLICY_SEHOP_ENABLE |
+                    PROCESS_CREATION_MITIGATION_POLICY_FORCE_RELOCATE_IMAGES_ALWAYS_ON |
+                    PROCESS_CREATION_MITIGATION_POLICY_BOTTOM_UP_ASLR_ALWAYS_ON |
+                    PROCESS_CREATION_MITIGATION_POLICY_HIGH_ENTROPY_ASLR_ALWAYS_ON |
+                    PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON |
+                    PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON |
+                    PROCESS_CREATION_MITIGATION_POLICY_CONTROL_FLOW_GUARD_ALWAYS_ON |
+                    PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON |
+                    PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON |
+                    PROCESS_CREATION_MITIGATION_POLICY_FONT_DISABLE_ALWAYS_ON;
+    flags |= profile.dynamic_code ? PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_OFF
+                                  : PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON;
+    flags |= profile.microsoft_only ? PROCESS_CREATION_MITIGATION_POLICY_BLOCK_NON_MICROSOFT_BINARIES_ALWAYS_ON
+                                    : PROCESS_CREATION_MITIGATION_POLICY_BLOCK_NON_MICROSOFT_BINARIES_ALWAYS_OFF;
+    if (win32k && profile.disable_win32k)
+        flags |= PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
+    return flags;
+}
+void query_policy(HANDLE process, RunResult &result, const Profile &profile) {
+    PROCESS_MITIGATION_DEP_POLICY dep{};
+    if (GetProcessMitigationPolicy(process, ProcessDEPPolicy, &dep, sizeof(dep))) {
+        if (!dep.Enable)
+            warn(result, "mitigation DEP not applied");
+    } else
+        optional(result, "mitigation DEP query", GetLastError());
+    PROCESS_MITIGATION_ASLR_POLICY aslr{};
+    if (GetProcessMitigationPolicy(process, ProcessASLRPolicy, &aslr, sizeof(aslr))) {
+        if (!aslr.EnableBottomUpRandomization || !aslr.EnableHighEntropy || !aslr.EnableForceRelocateImages)
+            warn(result, "mitigation ASLR not fully applied");
+    } else
+        optional(result, "mitigation ASLR query", GetLastError());
+    PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY cfg{};
+    if (GetProcessMitigationPolicy(process, ProcessControlFlowGuardPolicy, &cfg, sizeof(cfg))) {
+        if (!cfg.EnableControlFlowGuard)
+            warn(result, "mitigation CFG not applied");
+    } else
+        optional(result, "mitigation CFG query", GetLastError());
+    if (!profile.dynamic_code) {
+        PROCESS_MITIGATION_DYNAMIC_CODE_POLICY policy{};
+        if (GetProcessMitigationPolicy(process, ProcessDynamicCodePolicy, &policy, sizeof(policy))) {
+            if (!policy.ProhibitDynamicCode)
+                warn(result, "mitigation dynamic code not applied");
+        } else
+            optional(result, "mitigation dynamic code query", GetLastError());
+    }
+    if (profile.microsoft_only) {
+        PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY policy{};
+        if (GetProcessMitigationPolicy(process, ProcessSignaturePolicy, &policy, sizeof(policy))) {
+            if (!policy.MicrosoftSignedOnly)
+                warn(result, "mitigation Microsoft signature not applied");
+        } else
+            optional(result, "mitigation signature query", GetLastError());
+    }
+    if (profile.child_policy) {
+        PROCESS_MITIGATION_CHILD_PROCESS_POLICY policy{};
+        if (GetProcessMitigationPolicy(process, ProcessChildProcessPolicy, &policy, sizeof(policy))) {
+            if (!policy.NoChildProcessCreation)
+                warn(result, "mitigation child process policy not applied");
+        } else
+            optional(result, "mitigation child process query", GetLastError());
+    }
+}
+void setup_job(HANDLE job, HANDLE iocp, const Profile &profile, RunResult &result) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY |
+        JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_PROCESS_TIME | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION |
+        JOB_OBJECT_LIMIT_PRIORITY_CLASS | JOB_OBJECT_LIMIT_WORKINGSET;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.BasicLimitInformation.PerProcessUserTimeLimit.QuadPart = static_cast<LONGLONG>(profile.cpu_ms * 10000);
+    limits.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS;
+    limits.BasicLimitInformation.MinimumWorkingSetSize = 1024 * 1024;
+    limits.BasicLimitInformation.MaximumWorkingSetSize =
+        static_cast<SIZE_T>(std::min<std::uint64_t>(profile.process_memory, 256ULL * 1024 * 1024));
+    limits.ProcessMemoryLimit = static_cast<SIZE_T>(profile.process_memory);
+    limits.JobMemoryLimit = static_cast<SIZE_T>(profile.job_memory);
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        auto code = GetLastError();
+        if (code != ERROR_INVALID_PARAMETER)
+            win_check(false, "SetInformationJobObject extended limits");
+        limits.BasicLimitInformation.LimitFlags &= ~JOB_OBJECT_LIMIT_WORKINGSET;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+            win_check(false, "SetInformationJobObject extended limits");
+        optional(result, "working set soft limit", code);
+    }
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION cpu{};
+    cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+    cpu.CpuRate = profile.cpu_rate;
+    if (!SetInformationJobObject(job, JobObjectCpuRateControlInformation, &cpu, sizeof(cpu)))
+        optional(result, "CPU rate hard cap", GetLastError());
+    JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
+    ui.UIRestrictionsClass = JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD |
+                             JOB_OBJECT_UILIMIT_WRITECLIPBOARD | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+                             JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_GLOBALATOMS |
+                             JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS;
+    if (!SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof(ui)))
+        optional(result, "job UI restrictions", GetLastError());
+    JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION notification{};
+    notification.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+    notification.JobMemoryLimit = profile.job_memory * 9 / 10;
+    if (!SetInformationJobObject(job, JobObjectNotificationLimitInformation, &notification, sizeof(notification)))
+        optional(result, "memory notification at 90%", GetLastError());
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT port{};
+    port.CompletionKey = job;
+    port.CompletionPort = iocp;
+    if (!SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &port, sizeof(port)))
+        win_check(false, "associate job completion port");
+}
+void capture(HANDLE handle, StreamResult &stream, std::uint64_t &total, std::uint64_t limit, RunResult &result,
+             bool &closed) {
+    if (closed || !handle)
+        return;
+    char buffer[4096];
+    while (true) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(handle, nullptr, 0, nullptr, &available, nullptr)) {
+            auto code = GetLastError();
+            if (code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA) {
+                closed = true;
+                return;
+            }
+            throw Error(process_error("PeekNamedPipe", code));
+        }
+        if (!available)
+            return;
+        DWORD amount = std::min<DWORD>(available, static_cast<DWORD>(sizeof(buffer)));
+        DWORD read = 0;
+        if (!ReadFile(handle, buffer, amount, &read, nullptr)) {
+            auto code = GetLastError();
+            if (code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA) {
+                closed = true;
+                return;
+            }
+            throw Error(process_error("ReadFile stdout/stderr", code));
+        }
+        if (!read)
+            return;
+        auto remaining = total < limit ? limit - total : 0;
+        auto take = std::min<std::uint64_t>(read, remaining);
+        if (take)
+            stream.data.append(buffer, static_cast<std::size_t>(take));
+        stream.bytes += take;
+        total += take;
+        if (read > remaining) {
+            stream.truncated = true;
+            set_reason(result, Reason::OutputLimit);
+            return;
+        }
+    }
+}
+void drain_job(HANDLE iocp, HANDLE job, DWORD pid, RunResult &result, bool &zero) {
+    while (true) {
+        DWORD message = 0;
+        ULONG_PTR key = 0;
+        LPOVERLAPPED overlapped = nullptr;
+        if (!GetQueuedCompletionStatus(iocp, &message, &key, &overlapped, 0)) {
+            auto code = GetLastError();
+            if (code == WAIT_TIMEOUT)
+                return;
+            if (code == ERROR_ABANDONED_WAIT_0)
+                throw Error("job completion port abandoned");
+            return;
+        }
+        if (reinterpret_cast<HANDLE>(key) != job)
+            continue;
+        auto event_pid = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(overlapped));
+        switch (message) {
+        case JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO:
+            zero = true;
+            break;
+        case JOB_OBJECT_MSG_NEW_PROCESS:
+            if (pid && event_pid && event_pid != pid)
+                set_reason(result, Reason::SpawnAttempt);
+            break;
+        case JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT:
+            set_reason(result, Reason::SpawnAttempt);
+            break;
+        case JOB_OBJECT_MSG_END_OF_PROCESS_TIME:
+        case JOB_OBJECT_MSG_END_OF_JOB_TIME:
+            set_reason(result, Reason::CpuLimit);
+            break;
+        case JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT:
+        case JOB_OBJECT_MSG_JOB_MEMORY_LIMIT:
+        case JOB_OBJECT_MSG_NOTIFICATION_LIMIT:
+            set_reason(result, Reason::MemoryLimit);
+            break;
+        case JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS:
+            set_reason(result, Reason::Crash);
+            break;
+        default:
+            break;
+        }
+    }
+}
+void metrics(HANDLE job, HANDLE process, RunResult &result) {
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION basic{};
+    if (QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &basic, sizeof(basic), nullptr)) {
+        result.metrics.user_ms = large_ms(basic.TotalUserTime);
+        result.metrics.kernel_ms = large_ms(basic.TotalKernelTime);
+        result.metrics.processes = basic.TotalProcesses;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION extended{};
+    if (QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &extended, sizeof(extended), nullptr)) {
+        result.metrics.peak_process_bytes = extended.PeakProcessMemoryUsed;
+        result.metrics.peak_job_bytes = extended.PeakJobMemoryUsed;
+    }
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (GetProcessTimes(process, &creation, &exit, &kernel, &user)) {
+        if (!result.metrics.user_ms)
+            result.metrics.user_ms = filetime_ms(user);
+        if (!result.metrics.kernel_ms)
+            result.metrics.kernel_ms = filetime_ms(kernel);
+    }
+    if (!result.metrics.processes)
+        result.metrics.processes = 1;
+}
+void map_exit(RunResult &result, DWORD code) {
+    result.exit_code = code;
+    if (code == 0xC0000017U || code == 0xC000012DU || code == 1455U) {
+        if (result.reason == Reason::Exit || result.reason == Reason::MemoryLimit)
+            result.reason = Reason::MemoryLimitCommit;
+    } else if (code == 1816U && result.reason == Reason::Exit)
+        result.reason = Reason::SpawnAttempt;
+    else if ((code & 0xC0000000U) == 0xC0000000U && result.reason == Reason::Exit)
+        result.reason = Reason::Crash;
+}
+} // namespace
+
+RunResult launch_native(const LaunchContext &context) {
+    RunResult result;
+    result.run_id = context.run_id;
+    result.profile = context.profile.name;
+    result.reason = Reason::Exit;
+    result.stdout_stream.ref = "runs/" + context.run_id + "/stdout.txt";
+    result.stderr_stream.ref = "runs/" + context.run_id + "/stderr.txt";
+    auto start = Clock::now();
+    auto token = restricted_token(context.config);
+    enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
+    enable_privilege(SE_INCREASE_QUOTA_NAME);
+    auto sid = context.config.require_identity && !context.config.allow_system_token
+                   ? account_sid(context.config.identity)
+                   : std::string("S-1-5-32-545");
+    auto executable = copy_payload(context.command, context.run_root / L"work", sid);
+    auto command = windows_command_line(executable, context.arguments);
+    auto environment = environment_block(context, context.config.require_identity && !context.config.allow_system_token
+                                                      ? context.config.identity
+                                                      : "SYSTEM");
+    Handle job(CreateJobObjectW(nullptr, nullptr));
+    if (!job.get())
+        win_check(false, "CreateJobObject");
+    Handle iocp(CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1));
+    if (!iocp.get())
+        win_check(false, "CreateIoCompletionPort");
+    setup_job(job.get(), iocp.get(), context.profile, result);
+    auto descriptor = security_descriptor(sid, true, false);
+    auto input = pipe(descriptor, true);
+    auto output = pipe(descriptor, false);
+    auto errors = pipe(descriptor, false);
+    std::array<HANDLE, 3> handles{input.read.get(), output.write.get(), errors.write.get()};
+    bool job_attribute = true, child_attribute = context.profile.child_policy, win32k = context.profile.disable_win32k;
+    DWORD last = 0;
+    PROCESS_INFORMATION pi{};
+    Handle process, thread;
+    struct ProcessGuard {
+        HANDLE handle = nullptr;
+        bool armed = true;
+        ~ProcessGuard() {
+            if (armed && handle)
+                TerminateProcess(handle, 1);
+        }
+    } process_guard;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        DWORD count = 2 + (job_attribute ? 1 : 0) + (child_attribute ? 1 : 0);
+        AttributeList attrs;
+        attrs.init(count);
+        DWORD64 policy = mitigations(context.profile, win32k);
+        if (!attrs.update(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &policy, sizeof(policy)))
+            win_check(false, "mitigation process attribute");
+        if (!attrs.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.data(), sizeof(handles)))
+            win_check(false, "handle list process attribute");
+        if (job_attribute) {
+            HANDLE list = job.get();
+            if (!attrs.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, &list, sizeof(list))) {
+                auto code = GetLastError();
+                if (code != ERROR_NOT_SUPPORTED && code != ERROR_INVALID_PARAMETER)
+                    win_check(false, "job list process attribute");
+                optional(result, "JOB_LIST (fallback AssignProcessToJobObject before ResumeThread)", code);
+                job_attribute = false;
+                continue;
+            }
+        }
+        if (child_attribute) {
+            DWORD child = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+            if (!attrs.update(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child, sizeof(child))) {
+                auto code = GetLastError();
+                if (code != ERROR_NOT_SUPPORTED && code != ERROR_INVALID_PARAMETER)
+                    win_check(false, "child process attribute");
+                optional(result, "child process attribute (job active process limit remains)", code);
+                child_attribute = false;
+                continue;
+            }
+        }
+        STARTUPINFOEXW si{};
+        si.StartupInfo.cb = sizeof(si);
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = input.read.get();
+        si.StartupInfo.hStdOutput = output.write.get();
+        si.StartupInfo.hStdError = errors.write.get();
+        si.lpAttributeList = attrs.list;
+        auto application = wide_from_utf8(executable);
+        auto work = (context.run_root / L"work").wstring();
+        if (CreateProcessAsUserW(token.get(), application.c_str(), command.data(), nullptr, nullptr, TRUE,
+                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW |
+                                     CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
+                                 environment.data(), work.c_str(), &si.StartupInfo, &pi)) {
+            process.reset(pi.hProcess);
+            thread.reset(pi.hThread);
+            process_guard.handle = pi.hProcess;
+            break;
+        }
+        last = GetLastError();
+        if ((last == ERROR_NOT_SUPPORTED || last == ERROR_INVALID_PARAMETER) && job_attribute) {
+            optional(result, "JOB_LIST (fallback AssignProcessToJobObject before ResumeThread)", last);
+            job_attribute = false;
+            continue;
+        }
+        if ((last == ERROR_NOT_SUPPORTED || last == ERROR_INVALID_PARAMETER) && child_attribute) {
+            optional(result, "child process attribute (job active process limit remains)", last);
+            child_attribute = false;
+            continue;
+        }
+        if ((last == ERROR_NOT_SUPPORTED || last == ERROR_INVALID_PARAMETER) && win32k) {
+            optional(result, "Win32k system call disable", last);
+            win32k = false;
+            continue;
+        }
+        throw Error(process_error("CreateProcessAsUser", last));
+    }
+    if (!process.get())
+        throw Error(process_error("CreateProcessAsUser", last ? last : ERROR_NOT_SUPPORTED));
+    BOOL in_job = FALSE;
+    if (!IsProcessInJob(process.get(), job.get(), &in_job))
+        win_check(false, "IsProcessInJob");
+    if (!in_job && !AssignProcessToJobObject(job.get(), process.get()))
+        win_check(false, "AssignProcessToJobObject");
+    Handle process_token;
+    if (!OpenProcessToken(process.get(), TOKEN_QUERY, process_token.address()))
+        win_check(false, "OpenProcessToken payload");
+    verify_low_integrity(process_token.get());
+    process_token.reset();
+    query_policy(process.get(), result, context.profile);
+    input.read.reset();
+    output.write.reset();
+    errors.write.reset();
+    std::unique_ptr<std::thread> writer;
+    if (context.stdin_data.empty())
+        input.write.reset();
+    else
+        writer = std::make_unique<std::thread>([&]() {
+            std::size_t offset = 0;
+            while (offset < context.stdin_data.size()) {
+                DWORD amount = static_cast<DWORD>(std::min<std::size_t>(4096, context.stdin_data.size() - offset));
+                DWORD written = 0;
+                if (!WriteFile(input.write.get(), context.stdin_data.data() + offset, amount, &written, nullptr) ||
+                    !written)
+                    break;
+                offset += written;
+            }
+            input.write.reset();
+        });
+    struct WriterGuard {
+        std::unique_ptr<std::thread> &thread;
+        ~WriterGuard() {
+            if (thread && thread->joinable())
+                thread->join();
+        }
+    } guard{writer};
+    if (ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
+        auto code = GetLastError();
+        TerminateJobObject(job.get(), 1);
+        throw Error(process_error("ResumeThread", code));
+    }
+    bool zero = false, exited = false, out_closed = false, err_closed = false;
+    std::uint64_t total = 0;
+    DWORD exit_code = 0;
+    bool terminated = false;
+    auto terminate = [&]() {
+        if (!terminated) {
+            if (!TerminateJobObject(job.get(), 1))
+                warn(result, process_error("TerminateJobObject", GetLastError()));
+            terminated = true;
+        }
+    };
+    while (true) {
+        capture(output.read.get(), result.stdout_stream, total, context.profile.output_bytes, result, out_closed);
+        capture(errors.read.get(), result.stderr_stream, total, context.profile.output_bytes, result, err_closed);
+        if (context.cancelled && context.cancelled->load())
+            set_reason(result, Reason::Cancelled);
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+        if (elapsed >= static_cast<long long>(context.profile.timeout_ms))
+            set_reason(result, Reason::Timeout);
+        if (result.reason != Reason::Exit)
+            terminate();
+        drain_job(iocp.get(), job.get(), pi.dwProcessId, result, zero);
+        if (result.reason != Reason::Exit)
+            terminate();
+        if (!exited && WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0) {
+            exited = true;
+            if (!GetExitCodeProcess(process.get(), &exit_code))
+                win_check(false, "GetExitCodeProcess");
+            map_exit(result, exit_code);
+        }
+        if (exited && zero)
+            break;
+        if (exited) {
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION basic{};
+            if (QueryInformationJobObject(job.get(), JobObjectBasicAccountingInformation, &basic, sizeof(basic),
+                                          nullptr) &&
+                basic.ActiveProcesses == 0) {
+                zero = true;
+                break;
+            }
+        }
+        HANDLE waits[2] = {process.get(), iocp.get()};
+        auto wait = exited ? WaitForSingleObject(iocp.get(), 50) : WaitForMultipleObjects(2, waits, FALSE, 50);
+        if (wait == WAIT_FAILED)
+            win_check(false, "WaitForMultipleObjects watchdog");
+    }
+    capture(output.read.get(), result.stdout_stream, total, context.profile.output_bytes, result, out_closed);
+    capture(errors.read.get(), result.stderr_stream, total, context.profile.output_bytes, result, err_closed);
+    if (result.reason == Reason::OutputLimit && !terminated)
+        terminate();
+    if (!exited) {
+        WaitForSingleObject(process.get(), 5000);
+        if (GetExitCodeProcess(process.get(), &exit_code))
+            map_exit(result, exit_code);
+    }
+    metrics(job.get(), process.get(), result);
+    result.metrics.wall_ms =
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
+    if (writer && writer->joinable())
+        writer->join();
+    input.write.reset();
+    output.read.reset();
+    errors.read.reset();
+    process_guard.armed = false;
+    thread.reset();
+    process.reset();
+    return result;
+}
+
+} // namespace sandbox::detail
+#endif

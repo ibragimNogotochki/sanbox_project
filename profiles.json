@@ -1,0 +1,38 @@
+{
+  "strict": {
+    "dynamic_code": false,
+    "microsoft_only": true,
+    "child_policy": true,
+    "disable_win32k": false,
+    "cpu_rate": 2500,
+    "timeout_ms": 30000,
+    "cpu_ms": 30000,
+    "process_memory": 536870912,
+    "job_memory": 805306368,
+    "output_bytes": 1048576
+  },
+  "jit-friendly": {
+    "dynamic_code": true,
+    "microsoft_only": false,
+    "child_policy": false,
+    "disable_win32k": false,
+    "cpu_rate": 2500,
+    "timeout_ms": 30000,
+    "cpu_ms": 30000,
+    "process_memory": 536870912,
+    "job_memory": 805306368,
+    "output_bytes": 1048576
+  },
+  "debug": {
+    "dynamic_code": true,
+    "microsoft_only": false,
+    "child_policy": false,
+    "disable_win32k": false,
+    "cpu_rate": 10000,
+    "timeout_ms": 60000,
+    "cpu_ms": 60000,
+    "process_memory": 1073741824,
+    "job_memory": 1610612736,
+    "output_bytes": 4194304
+  }
+}
