@@ -2,6 +2,7 @@ param(
     [string]$BuildDir = (Join-Path $PSScriptRoot '..\build'),
     [switch]$Setup,
     [switch]$Attacks,
+    [switch]$StrictOnly,
     [switch]$ConfirmDisposableVM
 )
 $ErrorActionPreference = 'Stop'
@@ -60,6 +61,7 @@ $strict = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'run', '--p
 if ($strict.ExitCode -ne 42 -or $null -eq $strict.Result -or $strict.Result.exit_code -ne 42 -or $strict.Result.termination_reason -ne 'exit') {
     throw "strict cmd.exe exit 42 failed (CLI exit $($strict.ExitCode)): $($strict.Output)"
 }
+if ($StrictOnly) { Write-Host 'Windows strict smoke check completed.'; return }
 $payload = Join-Path $BuildDir 'sandbox_payload.exe'
 if (-not (Test-Path $payload)) { $payload = Join-Path $BuildDir 'Release\sandbox_payload.exe' }
 if (-not (Test-Path $payload)) { throw 'sandbox_payload.exe not found' }
