@@ -1,4 +1,9 @@
 $ErrorActionPreference = 'Stop'
+trap {
+    $message = $_.Exception.Message -replace '%', '%25' -replace '\r', '%0D' -replace '\n', '%0A'
+    Write-Output "::error::$message"
+    exit 1
+}
 $scriptPath = Join-Path $PSScriptRoot '..\scripts\windows-smoke.ps1'
 $tokens = $null
 $parseErrors = $null
