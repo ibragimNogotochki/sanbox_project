@@ -1,4 +1,5 @@
 #include "model.hpp"
+#include "../internal.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -227,6 +228,133 @@ std::string warnings_text(const RunResult &result) {
     return text;
 }
 
+namespace {
+std::string security_type(SecurityEventType type) {
+    switch (type) {
+    case SecurityEventType::SpawnAttempt:
+        return "Попытка запуска процесса";
+    case SecurityEventType::DynamicCode:
+        return "Динамический код";
+    case SecurityEventType::ImageLoad:
+        return "Загрузка образа";
+    case SecurityEventType::Win32k:
+        return "Вызов Win32k";
+    case SecurityEventType::AccessDenied:
+        return "Доступ к объекту";
+    }
+    return "Событие безопасности";
+}
+std::string security_action(const std::string &action) {
+    if (action == "active_process_limit")
+        return "лимит активных процессов";
+    if (action == "new_process")
+        return "дополнительный процесс в Job";
+    if (action == "process_exit_1816")
+        return "код выхода 1816";
+    if (action == "termination_reason")
+        return "причина завершения";
+    if (action == "child_process_policy")
+        return "политика дочерних процессов";
+    if (action == "dynamic_code")
+        return "политика динамического кода";
+    if (action == "low_integrity_image")
+        return "образ с низкой меткой целостности";
+    if (action == "remote_image")
+        return "удалённый образ";
+    if (action == "signature")
+        return "политика подписи";
+    if (action == "win32k_system_call")
+        return "политика системных вызовов";
+    if (action == "access_check")
+        return "проверка доступа";
+    return detail::security_text(action);
+}
+std::string security_outcome(SecurityOutcome outcome) {
+    switch (outcome) {
+    case SecurityOutcome::Blocked:
+        return "заблокировано";
+    case SecurityOutcome::Observed:
+        return "наблюдалось";
+    case SecurityOutcome::Reported:
+        return "сообщено (не подтверждено)";
+    }
+    return "наблюдалось";
+}
+std::string security_source(const std::string &source) {
+    if (source == "job_object")
+        return "Job Object";
+    if (source == "process_exit")
+        return "код выхода";
+    if (source == "etw_security_mitigations")
+        return "ETW: митигации";
+    if (source == "etw_kernel_general")
+        return "ETW: доступ к объектам";
+    if (source == "runner")
+        return "контроллер";
+    return detail::security_text(source);
+}
+std::uint64_t security_count(const RunResult &result) {
+    std::uint64_t count = 0;
+    for (const auto &event : result.security_events) {
+        if (event.count > std::numeric_limits<std::uint64_t>::max() - count)
+            return std::numeric_limits<std::uint64_t>::max();
+        count += event.count;
+    }
+    return count;
+}
+} // namespace
+
+std::string security_summary(const RunResult &result) {
+    auto count = security_count(result);
+    if (!count && !result.security_events_dropped)
+        return "—";
+    auto text = std::to_string(count);
+    if (result.security_events_dropped)
+        text += "+" + std::to_string(result.security_events_dropped);
+    return text;
+}
+
+std::string security_text(const RunResult &result) {
+    std::string text;
+    for (const auto &event : result.security_events) {
+        if (!text.empty())
+            text += "\n";
+        text += "• " + security_type(event.type) + " — " + security_outcome(event.outcome);
+        if (!event.action.empty())
+            text += "; " + security_action(event.action);
+        if (!event.source.empty())
+            text += "; " + security_source(event.source);
+        if (event.pid)
+            text += "; PID " + std::to_string(event.pid);
+        if (event.target_pid)
+            text += "; целевой PID " + std::to_string(event.target_pid);
+        if (event.code) {
+            text += "; код " + std::to_string(event.code);
+            if (!event.code_kind.empty())
+                text += " (" + detail::security_text(event.code_kind) + ")";
+        }
+        if (event.access_mask) {
+            std::ostringstream mask;
+            mask << "0x" << std::hex << event.access_mask;
+            text += "; маска " + mask.str();
+        }
+        if (!event.target.empty())
+            text += "; объект: " + detail::security_text(event.target);
+        if (event.count > 1)
+            text += "; ×" + std::to_string(event.count);
+        if (!event.detail.empty())
+            text += "; " + detail::security_text(event.detail);
+    }
+    if (result.security_events_dropped) {
+        if (!text.empty())
+            text += "\n";
+        text += "• Не сохранено отдельных событий: " + std::to_string(result.security_events_dropped);
+    }
+    if (text.empty())
+        return "Наблюдаемых попыток не зафиксировано.";
+    return text;
+}
+
 std::string metrics_text(const RunResult &result) {
     return "Время: " + format_duration(result.metrics.wall_ms) + "   CPU: " + format_duration(result.metrics.user_ms) +
            " user / " + format_duration(result.metrics.kernel_ms) + " kernel\nПамять: процесс " +
@@ -235,13 +363,19 @@ std::string metrics_text(const RunResult &result) {
 }
 
 std::string result_summary(const RunResult &result) {
-    return reason_label(result.reason) + " • код " + std::to_string(result.exit_code) + " • " +
-           format_duration(result.metrics.wall_ms);
+    auto text = reason_label(result.reason) + " • код " + std::to_string(result.exit_code) + " • " +
+                format_duration(result.metrics.wall_ms);
+    if (!result.security_events.empty() || result.security_events_dropped)
+        text += " • попыток: " + security_summary(result);
+    return text;
 }
 
 std::string history_label(const RunResult &result) {
-    return result.profile + " • " + reason_label(result.reason) + " • " +
-           (result.run_id.size() >= 8 ? result.run_id.substr(0, 8) : result.run_id);
+    auto text = result.profile + " • " + reason_label(result.reason) + " • " +
+                (result.run_id.size() >= 8 ? result.run_id.substr(0, 8) : result.run_id);
+    if (!result.security_events.empty() || result.security_events_dropped)
+        text += " • попыток: " + security_summary(result);
+    return text;
 }
 
 } // namespace sandbox::gui

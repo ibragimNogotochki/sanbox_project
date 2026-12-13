@@ -34,6 +34,8 @@ std::string format_bytes(std::uint64_t bytes);
 std::string format_duration(std::uint64_t milliseconds);
 std::string stream_display(const StreamResult &stream, std::size_t limit = 256U * 1024U);
 std::string warnings_text(const RunResult &result);
+std::string security_text(const RunResult &result);
+std::string security_summary(const RunResult &result);
 std::string metrics_text(const RunResult &result);
 std::string result_summary(const RunResult &result);
 std::string history_label(const RunResult &result);

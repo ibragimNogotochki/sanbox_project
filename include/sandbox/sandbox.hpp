@@ -23,6 +23,7 @@ constexpr std::uint32_t protocol_version = 1;
 constexpr std::uint32_t max_frame_bytes = 16U * 1024U * 1024U;
 constexpr std::uint64_t max_output_bytes = 4U * 1024U * 1024U;
 constexpr std::uint64_t max_timeout_ms = 300000;
+constexpr std::size_t max_security_events = 64;
 
 #if defined(_MSC_VER)
 #pragma warning(push)
@@ -92,6 +93,25 @@ enum class Reason {
     Cancelled
 };
 
+enum class SecurityEventType { SpawnAttempt, DynamicCode, ImageLoad, Win32k, AccessDenied };
+enum class SecurityOutcome { Blocked, Observed, Reported };
+
+struct SecurityEvent {
+    SecurityEventType type = SecurityEventType::SpawnAttempt;
+    std::string action;
+    SecurityOutcome outcome = SecurityOutcome::Observed;
+    std::string source;
+    std::uint64_t timestamp_ms = 0; // Unix time in milliseconds (UTC).
+    std::uint32_t pid = 0;          // Payload process that performed/attempted the action, when known.
+    std::uint32_t target_pid = 0;   // Child/target process, when known.
+    std::uint64_t code = 0;         // Native code, when available; zero means not supplied.
+    std::string code_kind;          // "win32" or "ntstatus", when code is supplied.
+    std::uint32_t access_mask = 0;  // Windows object access mask, when supplied by audit.
+    std::string target;             // Object/image path, when available (not command-line arguments).
+    std::string detail;             // Bounded, single-line explanation.
+    std::uint64_t count = 1;        // Identical observations are coalesced.
+};
+
 struct RunResult {
     std::string run_id;
     std::uint64_t exit_code = 0;
@@ -102,6 +122,8 @@ struct RunResult {
     std::string profile;
     std::vector<std::string> warnings;
     std::string error;
+    std::vector<SecurityEvent> security_events;
+    std::uint64_t security_events_dropped = 0; // Distinct events not retained after max_security_events.
 };
 
 struct RunnerConfig {
@@ -132,6 +154,10 @@ SANDBOX_API std::unique_ptr<ISandboxRunner> create_runner(const RunnerConfig &co
 SANDBOX_API std::unique_ptr<ISandboxRunner> create_pipe_runner(const std::string &pipe_name = "");
 SANDBOX_API std::string reason_name(Reason reason);
 SANDBOX_API Reason reason_from_string(const std::string &name);
+SANDBOX_API std::string security_event_name(SecurityEventType type);
+SANDBOX_API SecurityEventType security_event_from_string(const std::string &name);
+SANDBOX_API std::string security_outcome_name(SecurityOutcome outcome);
+SANDBOX_API SecurityOutcome security_outcome_from_string(const std::string &name);
 SANDBOX_API std::string to_json(const RunResult &result);
 SANDBOX_API std::string to_json(const RunRequest &request);
 SANDBOX_API RunRequest request_from_json(const std::string &data);

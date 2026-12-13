@@ -140,6 +140,10 @@ void print_result(const RunResult &result, bool json) {
                         static_cast<std::streamsize>(result.stderr_stream.data.size()));
     std::cerr << "run_id=" << result.run_id << " reason=" << reason_name(result.reason)
               << " exit_code=" << result.exit_code << " wall_ms=" << result.metrics.wall_ms << '\n';
+    for (const auto &event : result.security_events)
+        std::cerr << "security: " << detail::security_line(event) << '\n';
+    if (result.security_events_dropped)
+        std::cerr << "security: " << result.security_events_dropped << " additional distinct event(s) not retained\n";
     for (const auto &warning : result.warnings)
         std::cerr << "warning: " << warning << '\n';
     if (!result.error.empty())

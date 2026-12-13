@@ -20,9 +20,10 @@ add_library(sandbox SHARED
   src/model.cpp
   src/protocol.cpp
   src/runner.cpp
+  src/security.cpp
 )
 if(WIN32)
-  target_sources(sandbox PRIVATE src/platform/windows.cpp src/platform/windows_identity.cpp src/platform/windows_security.cpp src/platform/windows_process.cpp)
+  target_sources(sandbox PRIVATE src/platform/windows.cpp src/platform/windows_identity.cpp src/platform/windows_security.cpp src/platform/windows_process.cpp src/platform/windows_trace.cpp)
 else()
   target_sources(sandbox PRIVATE src/platform/posix.cpp)
 endif()
@@ -31,7 +32,7 @@ target_include_directories(sandbox PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOUR
 target_compile_definitions(sandbox PRIVATE SANDBOX_BUILDING_DLL)
 target_compile_definitions(sandbox INTERFACE SANDBOX_SHARED)
 if(WIN32)
-  target_link_libraries(sandbox PRIVATE advapi32 userenv netapi32 crypt32 bcrypt)
+  target_link_libraries(sandbox PRIVATE advapi32 userenv netapi32 crypt32 bcrypt tdh)
   target_compile_definitions(sandbox PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
 else()
   find_package(Threads REQUIRED)

@@ -166,8 +166,7 @@ void prepare_run_directory(const std::filesystem::path &root, const std::string 
     }
 }
 
-RunResult launch_posix(const LaunchContext &context) {
-    RunResult result;
+void launch_posix(const LaunchContext &context, RunResult &result) {
     result.run_id = context.run_id;
     result.profile = context.profile.name;
     result.reason = Reason::Exit;
@@ -356,7 +355,6 @@ RunResult launch_posix(const LaunchContext &context) {
     result.metrics.processes = 1;
     if (result.reason == Reason::CpuLimit)
         result.warnings.push_back("Linux CPU limit uses RLIMIT_CPU (rounded to seconds)");
-    return result;
 }
 
 } // namespace sandbox::detail

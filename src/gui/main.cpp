@@ -71,6 +71,8 @@ enum ControlId : int {
     IdStdout,
     IdStderrLabel,
     IdStderr,
+    IdSecurityLabel,
+    IdSecurity,
     IdWarningsLabel,
     IdWarnings,
     IdCopy,
@@ -406,6 +408,8 @@ class App {
         edit(IdStdout, L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, max_preview * 4 + 1024);
         label(IdStderrLabel, L"stderr");
         edit(IdStderr, L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, max_preview * 4 + 1024);
+        label(IdSecurityLabel, L"Попытки запрещённых действий");
+        edit(IdSecurity, L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, 65536);
         label(IdWarningsLabel, L"Предупреждения / ошибки");
         edit(IdWarnings, L"", ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL, 65536);
         button(IdCopy, L"Копировать JSON");
@@ -420,12 +424,12 @@ class App {
             ListView_SetBkColor(history, RGB(255, 255, 255));
             ListView_SetTextBkColor(history, RGB(255, 255, 255));
             ListView_SetTextColor(history, RGB(25, 35, 55));
-            const wchar_t *columns[] = {L"Run ID", L"Профиль", L"Результат", L"Код", L"Время"};
-            for (int i = 0; i < 5; ++i) {
+            const wchar_t *columns[] = {L"Run ID", L"Профиль", L"Результат", L"Код", L"Время", L"Попытки"};
+            for (int i = 0; i < 6; ++i) {
                 LVCOLUMNW column{};
                 column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
                 column.pszText = const_cast<LPWSTR>(columns[i]);
-                column.cx = scale(i == 0 ? 250 : i == 1 ? 100 : i == 2 ? 180 : i == 3 ? 70 : 90);
+                column.cx = scale(i == 0 ? 220 : i == 1 ? 95 : i == 2 ? 175 : i == 3 ? 65 : i == 4 ? 75 : 85);
                 column.iSubItem = i;
                 SendMessageW(history, LVM_INSERTCOLUMNW, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&column));
             }
@@ -509,12 +513,15 @@ class App {
         move(IdResultStatus, rx, top + scale(22), rw, scale(22));
         move(IdRunId, rx, top + scale(48), rw, scale(18));
         move(IdMetrics, rx, top + scale(72), rw, scale(38));
-        int output_height = std::max(scale(60), (body_height - scale(290)) / 2);
+        int output_height = std::max(scale(60), (body_height - scale(340)) / 2);
         move(IdStdoutLabel, rx, top + scale(116), rw, scale(18));
         move(IdStdout, rx, top + scale(136), rw, output_height);
         int err_label = top + scale(146) + output_height;
         move(IdStderrLabel, rx, err_label, rw, scale(18));
         move(IdStderr, rx, err_label + scale(20), rw, output_height);
+        int security_y = top + body_height - scale(170);
+        move(IdSecurityLabel, rx, security_y, rw, scale(18));
+        move(IdSecurity, rx, security_y + scale(20), rw, scale(44));
         int warnings_y = top + body_height - scale(100);
         move(IdWarningsLabel, rx, warnings_y, rw, scale(18));
         move(IdWarnings, rx, warnings_y + scale(20), rw, scale(42));
@@ -541,7 +548,11 @@ class App {
                 SetTextColor(dc, RGB(185, 28, 28));
             else
                 SetTextColor(dc, RGB(180, 83, 9));
-        } else if (item == control(IdProfileHint) || item == control(IdSubtitle) || item == control(IdRunId) ||
+        } else if (item == control(IdSecurityLabel) && control(IdSecurity) &&
+                   GetWindowTextLengthW(control(IdSecurity)) > 0 &&
+                   (!result_.security_events.empty() || result_.security_events_dropped))
+            SetTextColor(dc, RGB(185, 28, 28));
+        else if (item == control(IdProfileHint) || item == control(IdSubtitle) || item == control(IdRunId) ||
                    item == control(IdLimitsLabel))
             SetTextColor(dc, RGB(84, 103, 130));
         else if (item == control(IdBanner))
@@ -806,6 +817,9 @@ class App {
     void clear_output() {
         text(IdStdout, std::wstring{});
         text(IdStderr, std::wstring{});
+        text(IdSecurity, std::wstring{});
+        if (auto item = control(IdSecurityLabel))
+            InvalidateRect(item, nullptr, TRUE);
         text(IdWarnings, std::wstring{});
     }
     void copy_json() {
@@ -865,6 +879,10 @@ class App {
             SetWindowTextW(item, newline_windows(stream_display(result.stdout_stream, max_preview)).c_str());
         if (auto item = control(IdStderr))
             SetWindowTextW(item, newline_windows(stream_display(result.stderr_stream, max_preview)).c_str());
+        if (auto item = control(IdSecurity))
+            SetWindowTextW(item, newline_windows(security_text(result)).c_str());
+        if (auto item = control(IdSecurityLabel))
+            InvalidateRect(item, nullptr, TRUE);
         if (auto item = control(IdWarnings))
             SetWindowTextW(item, newline_windows(warnings_text(result)).c_str());
         update_buttons();
@@ -882,14 +900,14 @@ class App {
             const auto &item = history_[i];
             std::vector<std::wstring> columns = {wide(item.run_id), wide(item.profile), wide(reason_label(item.reason)),
                                                  std::to_wstring(item.exit_code),
-                                                 wide(format_duration(item.metrics.wall_ms))};
+                                                 wide(format_duration(item.metrics.wall_ms)), wide(security_summary(item))};
             LVITEMW row{};
             row.mask = LVIF_TEXT | LVIF_PARAM;
             row.iItem = static_cast<int>(i);
             row.pszText = columns[0].data();
             row.lParam = static_cast<LPARAM>(i);
             auto index = static_cast<int>(SendMessageW(list, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&row)));
-            for (int column = 1; column < 5; ++column) {
+            for (int column = 1; column < 6; ++column) {
                 LVITEMW field{};
                 field.mask = LVIF_TEXT;
                 field.iItem = index;

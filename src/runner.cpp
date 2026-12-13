@@ -90,9 +90,9 @@ class LocalRunner final : public ISandboxRunner {
                         result.reason = Reason::Cancelled;
                     else {
 #ifdef _WIN32
-                        result = detail::launch_native(ctx);
+                        detail::launch_native(ctx, result);
 #else
-                        result = detail::launch_posix(ctx);
+                        detail::launch_posix(ctx, result);
 #endif
                     }
                 } catch (const std::exception &e) {
@@ -147,10 +147,25 @@ class LocalRunner final : public ISandboxRunner {
             result.warnings.push_back("Linux development backend: no security isolation; do not run untrusted code");
         else
             result.warnings.push_back("network isolation is not implemented; use an external firewall or VM");
+        if (result.reason == Reason::SpawnAttempt &&
+            std::none_of(result.security_events.begin(), result.security_events.end(),
+                         [](const SecurityEvent &event) { return event.type == SecurityEventType::SpawnAttempt; })) {
+            SecurityEvent event;
+            event.type = SecurityEventType::SpawnAttempt;
+            event.action = "termination_reason";
+            event.outcome = SecurityOutcome::Reported;
+            event.source = "runner";
+            event.detail = "termination reason reported without a more specific source";
+            detail::record_security_event(result, event);
+        }
+        for (const auto &event : result.security_events)
+            log("SECURITY run=" + result.run_id + " " + security_event_name(event.type) + " " +
+                detail::security_line(event));
+        if (result.security_events_dropped)
+            log("SECURITY run=" + result.run_id + " security_events_dropped=" +
+                std::to_string(result.security_events_dropped));
         log("END run=" + result.run_id + " reason=" + reason_name(result.reason) +
             " exit=" + std::to_string(result.exit_code));
-        if (result.reason == Reason::SpawnAttempt)
-            log("SECURITY run=" + result.run_id + " spawn_attempt");
         if (result.reason == Reason::InternalError)
             log("ERROR run=" + result.run_id + " " + result.error);
         {

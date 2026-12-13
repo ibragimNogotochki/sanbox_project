@@ -67,6 +67,42 @@ Json strings(const std::vector<std::string> &input) {
         result.push_back(Json::string(entry));
     return Json::list(std::move(result));
 }
+Json security_event(const SecurityEvent &event) {
+    return Json::map({{"type", Json::string(security_event_name(event.type))},
+                      {"action", Json::string(event.action)},
+                      {"outcome", Json::string(security_outcome_name(event.outcome))},
+                      {"source", Json::string(event.source)},
+                      {"timestamp_ms", Json::number(event.timestamp_ms)},
+                      {"pid", Json::number(event.pid)},
+                      {"target_pid", Json::number(event.target_pid)},
+                      {"code", Json::number(event.code)},
+                      {"code_kind", Json::string(event.code_kind)},
+                      {"access_mask", Json::number(event.access_mask)},
+                      {"target", Json::string(event.target)},
+                      {"detail", Json::string(event.detail)},
+                      {"count", Json::number(event.count)}});
+}
+SecurityEvent security_event(const Json &j) {
+    whitelist(j, {"type", "action", "outcome", "source", "timestamp_ms", "pid", "target_pid", "code", "code_kind",
+                  "access_mask", "target", "detail", "count"});
+    SecurityEvent event;
+    event.type = security_event_from_string(field_string(j, "type"));
+    event.action = detail::security_text(field_string(j, "action"));
+    event.outcome = security_outcome_from_string(field_string(j, "outcome", "observed"));
+    event.source = detail::security_text(field_string(j, "source"));
+    event.timestamp_ms = field_uint(j, "timestamp_ms");
+    event.pid = uint32_value(field_uint(j, "pid"), "security event pid");
+    event.target_pid = uint32_value(field_uint(j, "target_pid"), "security event target_pid");
+    event.code = field_uint(j, "code");
+    event.code_kind = detail::security_text(field_string(j, "code_kind"));
+    event.access_mask = uint32_value(field_uint(j, "access_mask"), "security event access_mask");
+    event.target = detail::security_text(field_string(j, "target"));
+    event.detail = detail::security_text(field_string(j, "detail"));
+    event.count = field_uint(j, "count", 1);
+    if (!event.count)
+        throw Error("security event count must be positive");
+    return event;
+}
 Json stream(const StreamResult &value) {
     Object object{{"bytes", Json::number(value.bytes)},
                   {"truncated", Json::boolean_value(value.truncated)},
@@ -155,6 +191,45 @@ Reason reason_from_string(const std::string &name) {
             return value;
     throw Error("unknown termination reason");
 }
+std::string security_event_name(SecurityEventType type) {
+    switch (type) {
+    case SecurityEventType::SpawnAttempt:
+        return "spawn_attempt";
+    case SecurityEventType::DynamicCode:
+        return "dynamic_code";
+    case SecurityEventType::ImageLoad:
+        return "image_load";
+    case SecurityEventType::Win32k:
+        return "win32k";
+    case SecurityEventType::AccessDenied:
+        return "access_denied";
+    }
+    return "access_denied";
+}
+SecurityEventType security_event_from_string(const std::string &name) {
+    for (auto value : {SecurityEventType::SpawnAttempt, SecurityEventType::DynamicCode, SecurityEventType::ImageLoad,
+                      SecurityEventType::Win32k, SecurityEventType::AccessDenied})
+        if (name == security_event_name(value))
+            return value;
+    throw Error("unknown security event type");
+}
+std::string security_outcome_name(SecurityOutcome outcome) {
+    switch (outcome) {
+    case SecurityOutcome::Blocked:
+        return "blocked";
+    case SecurityOutcome::Observed:
+        return "observed";
+    case SecurityOutcome::Reported:
+        return "reported";
+    }
+    return "observed";
+}
+SecurityOutcome security_outcome_from_string(const std::string &name) {
+    for (auto value : {SecurityOutcome::Blocked, SecurityOutcome::Observed, SecurityOutcome::Reported})
+        if (name == security_outcome_name(value))
+            return value;
+    throw Error("unknown security outcome");
+}
 
 std::string to_json(const RunRequest &request) {
     Object object{{"command", Json::string(request.command)},
@@ -197,6 +272,9 @@ RunRequest request_from_json(const std::string &data) {
     return r;
 }
 std::string to_json(const RunResult &result) {
+    std::vector<Json> events;
+    for (const auto &event : result.security_events)
+        events.push_back(security_event(event));
     return Json::map({{"run_id", Json::string(result.run_id)},
                       {"exit_code", Json::number(result.exit_code)},
                       {"termination_reason", Json::string(reason_name(result.reason))},
@@ -210,7 +288,9 @@ std::string to_json(const RunResult &result) {
                                              {"processes", Json::number(result.metrics.processes)}})},
                       {"profile", Json::string(result.profile)},
                       {"warnings", strings(result.warnings)},
-                      {"error", Json::string(result.error)}})
+                      {"error", Json::string(result.error)},
+                      {"security_events", Json::list(std::move(events))},
+                      {"security_events_dropped", Json::number(result.security_events_dropped)}})
         .dump();
 }
 RunResult result_from_json(const std::string &data) {
@@ -236,6 +316,14 @@ RunResult result_from_json(const std::string &data) {
     if (j.has("warnings"))
         r.warnings = strings(j.at("warnings"));
     r.error = field_string(j, "error");
+    if (j.has("security_events")) {
+        const auto &events = j.at("security_events").as_array();
+        if (events.size() > max_security_events)
+            throw Error("too many security events");
+        for (const auto &event : events)
+            r.security_events.push_back(security_event(event));
+    }
+    r.security_events_dropped = field_uint(j, "security_events_dropped");
     return r;
 }
 

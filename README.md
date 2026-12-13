@@ -132,9 +132,20 @@ Copy-Item .\myapp.exe C:\ProgramData\Sandbox\payloads\myapp.exe
 
 ## Результат и коды
 
-`RunResult` содержит `run_id`, `exit_code`, `termination_reason`, `stdout`/`stderr` (`bytes`, `truncated`, `ref`, `data`), `metrics`, `profile`, `warnings`, `error`. Для бинарного вывода поле `data` пустое, точные байты находятся в `data_base64`. `ref` логический (`runs/<UUID>/stdout.txt`); каталог удаляется после запуска, поэтому вывод возвращается в JSON, а не остаётся на диске.
+`RunResult` содержит `run_id`, `exit_code`, `termination_reason`, `stdout`/`stderr` (`bytes`, `truncated`, `ref`, `data`), `metrics`, `profile`, `warnings`, `error`, `security_events` и `security_events_dropped`. Для бинарного вывода поле `data` пустое, точные байты находятся в `data_base64`. `ref` логический (`runs/<UUID>/stdout.txt`); каталог удаляется после запуска, поэтому вывод возвращается в JSON, а не остаётся на диске.
 
 Причины: `exit`, `timeout`, `cpu_limit`, `memory_limit`, `memory_limit_commit`, `output_limit`, `spawn_attempt`, `crash`, `internal_error`, `cancelled`. `spawn_attempt` фиксируется при уведомлении Job; если ОС отказала в создании до уведомления, helper может вернуть Win32 1816, который контроллер распознаёт. `STATUS_NO_MEMORY` / `STATUS_COMMITMENT_LIMIT` и Win32 1455 маппятся в `memory_limit_commit`.
+
+### Попытки запрещённых действий
+
+В Windows служба записывает наблюдаемые попытки в `security_events`, в `C:\ProgramData\Sandbox\sandbox.log` (`SECURITY run=<UUID> ...`) и в Windows Event Log `Application/SandboxRunner`. CLI в текстовом режиме выводит строки `security:` в stderr; `--json` возвращает тот же массив на stdout без диагностических строк. GUI показывает отдельную панель «Попытки запрещённых действий» и число попыток в истории/результате. История и `inspect` сохраняют события даже когда stdout/stderr не возвращаются в кратком списке.
+
+Каждое событие содержит `type` (`spawn_attempt`, `dynamic_code`, `image_load`, `win32k`, `access_denied`), `action`, `outcome` (`blocked`, `observed`, `reported`), `source`, Unix-время `timestamp_ms`, `pid`, `target_pid`, `code`/`code_kind`, `access_mask`, `target`, `detail`, `count`. Одинаковые наблюдения объединяются, сохраняются первые 64 различных события; `security_events_dropped` показывает число не сохранённых. Пустой массив означает «не зафиксировано», не «попыток не было».
+
+- `job_object`: дополнительный процесс в Job или превышение активного лимита 1; исходный payload не считается попыткой. Это сохраняет прежнее завершение `spawn_attempt`.
+- `process_exit`: код 1816 (`ERROR_NOT_ENOUGH_QUOTA`) остаётся совместимым эвристическим признаком; событие помечается `reported`, а не `blocked`, потому что payload мог просто вернуть этот код. Обычный код 5/произвольный stdout/stderr не интерпретируется как нарушение.
+- `etw_security_mitigations`: когда Windows разрешает ETW, служба получает события митигаций (дочерние процессы в strict, динамический код, Low/remote/подписанные образы, Win32k). События не меняют прежние причины/коды завершения; например, отказ, который payload перехватил и вернул 0, остаётся `exit=0`, но попытка видна.
+- `etw_kernel_general`: если Windows разрешает этот провайдер в именованной ETW-сессии, фиксируются неуспешные проверки доступа к объектам с PID payload (файлы, реестр, handles и т.п.). Это не доказательство злонамеренности: обычные проверки рантайма тоже могут получать отказ. Если провайдер недоступен, появляется предупреждение; глобальная политика аудита и SACL не меняются. Не все API/отказы доступны через ETW, а Linux development backend не является песочницей и не фиксирует такие события.
 
 CLI возвращает код payload при обычном завершении (например, `42`). Служебные коды: `2` — ошибка CLI/протокола/доступа к службе, `124` timeout, `125` internal/launch error, `126` output, `127` memory, `128` CPU, `129` spawn, `130` crash, `131` cancel. Для однозначного разбора используйте `--json`.
 

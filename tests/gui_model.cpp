@@ -61,5 +61,33 @@ int main() {
     require(format_bytes(1024) == "1.0 KiB" && format_duration(1500) == "1.5 s", "GUI metric formatting");
     require(!profile_hint("strict").empty() && reason_label(Reason::Cancelled).find("Отменено") != std::string::npos,
             "GUI localized labels");
+    RunResult result;
+    result.reason = Reason::Exit;
+    result.run_id = "12345678-1234-1234-1234-123456789abc";
+    result.profile = "strict";
+    require(security_text(result).find("не зафиксировано") != std::string::npos && security_summary(result) == "—",
+            "GUI empty security state");
+    SecurityEvent event;
+    event.type = SecurityEventType::SpawnAttempt;
+    event.action = "active_process_limit";
+    event.outcome = SecurityOutcome::Blocked;
+    event.source = "job_object";
+    event.pid = 42;
+    event.target_pid = 43;
+    event.count = 2;
+    event.target = "C:\\Windows\\System32\\cmd.exe";
+    event.detail = "test\nforged";
+    result.security_events.push_back(event);
+    result.security_events_dropped = 3;
+    auto security = security_text(result);
+    require(security.find("Попытка запуска процесса") != std::string::npos &&
+                security.find("заблокировано") != std::string::npos && security.find("Job Object") != std::string::npos &&
+                security.find("PID 42") != std::string::npos && security.find("целевой PID 43") != std::string::npos &&
+                security.find("×2") != std::string::npos && security.find("Не сохранено отдельных событий: 3") != std::string::npos &&
+                security.find("\\x0A") != std::string::npos,
+            "GUI security details and dropped count");
+    require(security_summary(result) == "2+3" && result_summary(result).find("попыток: 2+3") != std::string::npos &&
+                history_label(result).find("попыток: 2+3") != std::string::npos,
+            "GUI security summary in result and history");
     return failures ? 1 : 0;
 }

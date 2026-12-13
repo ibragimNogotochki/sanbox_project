@@ -6,7 +6,7 @@
 - `sandboxctl.exe`: клиент; по умолчанию Windows named pipe, Linux — явно не изолирующий локальный backend.
 - `sandboxgui.exe`: нативный Windows GUI-контроллер; использует тот же named pipe/`ISandboxRunner`, выполняет запросы в фоновых потоках и не запускает payload напрямую. Модель формы/форматирования тестируется на Linux без открытия окна.
 - `SandboxService.exe`: SCM-служба LocalSystem; установка/удаление/старт/стоп, `--setup`, `--console` для диагностики.
-- `src/platform/windows_*`: токен/identity, DACL/SACL, Job Object, process attributes, pipes, watchdog, метрики.
+- `src/platform/windows_*`: токен/identity, DACL/SACL, Job Object, process attributes, pipes, watchdog, метрики, ETW-наблюдение security-событий.
 - `src/platform/posix.cpp`: development backend для Linux (`fork/exec/poll`, `setrlimit`, process group); не используется на Windows и не является границей доверия.
 
 ## Доверенная граница
@@ -33,6 +33,13 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 
 `JOB_LIST` включается при поддержке ОС. Если атрибут не поддерживается, используется `AssignProcessToJobObject` до ResumeThread; предупреждение фиксируется в результате. `CREATE_SUSPENDED` закрывает окно до первого исполнения payload.
 
+## Наблюдение попыток
+
+- Job completion port: `JOB_OBJECT_MSG_NEW_PROCESS` для PID, отличного от исходного, и `JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT` записываются как `spawn_attempt` с источником `job_object`. Исходный процесс не считается нарушением. Прежнее завершение `spawn_attempt` сохраняется.
+- Код выхода 1816 сохраняет прежнюю эвристику, но событие имеет `outcome=reported` и источник `process_exit`: payload мог самостоятельно вернуть этот код; это не подтверждение отказа ОС.
+- Общая именованная ETW-сессия `SandboxRunner-Security-<PID службы>` открывается лениво и используется всеми запусками в службе. Подписка привязывается к PID payload до `ResumeThread`; события других PID не записываются. Поддерживаются `Microsoft-Windows-Security-Mitigations` (дочерние процессы, динамический код, Low/remote образы, подпись, Win32k) и, если доступен в именованной сессии, `Microsoft-Windows-Kernel-General` (неуспешные access checks). Сессия закрывается при штатной остановке службы; при ошибке добавляется warning, политика запуска не меняется.
+- События собираются в `RunResult.security_events` и логируются как `SECURITY run=<UUID> <type> ...` перед `END`; Windows Event Log получает те же строки. `security_events_dropped` отражает различные события сверх 64; повторения одного события агрегируются в `count`. Текст событий ограничен и экранируется для безопасного однострочного журнала. stdout/stderr не анализируются как security-сигналы.
+
 ## Очередь, отмена и история
 
 По умолчанию 4 параллельных запуска; остальные ожидают condition variable. `cancel` помечает активный или queued UUID, watchdog убивает Job. `shutdown()` службы отменяет все активные и queued запуски. История ограничена 100 результатами и 16 МиБ output data в памяти; старые записи могут сохранять только метрики/refs; `inspect` без ID возвращает summaries без output data, `inspect ID` возвращает полный результат. После перезапуска службы история теряется. `clean` без ID удаляет только stale UUID-каталоги, не активные запуски.
@@ -45,6 +52,6 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 
 - Сеть не блокируется автоматически. Скрипт firewall опционален; в результате есть предупреждение.
 - Нет AppContainer/LPAC/Hyper-V, GUI, GPU, x86/ARM64 payload.
-- История не персистентна; лог ротируется на 1 МиБ + `.1`. Security/service-события также отправляются в Windows Event Log (Application/SandboxRunner).
+- История не персистентна; лог ротируется на 1 МиБ + `.1`. Security/service-события также отправляются в Windows Event Log (Application/SandboxRunner). ETW best-effort: отсутствие события не доказывает отсутствие попытки; не все API/отказы доступны, а обычные проверки рантайма могут давать `access_denied`.
 - `HKCU`/профиль пользователя не выгружаются и не очищаются явно после каждого запуска; `USERPROFILE`/APPDATA указывают в защищённый каталог.
 - Windows runtime/VM-приёмка не выполнялась в Linux-среде разработки; CI собирает Windows, но security-тесты запускаются только в VM.

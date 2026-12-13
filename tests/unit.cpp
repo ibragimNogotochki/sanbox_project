@@ -42,6 +42,14 @@ class Fake final : public ISandboxRunner {
         r.reason = Reason::Exit;
         r.stdout_stream.data = "ok";
         r.stdout_stream.bytes = 2;
+        SecurityEvent event;
+        event.type = SecurityEventType::SpawnAttempt;
+        event.action = "active_process_limit";
+        event.outcome = SecurityOutcome::Blocked;
+        event.source = "job_object";
+        event.pid = 123;
+        detail::record_security_event(r, event);
+        stored_ = r;
         return r;
     }
     bool cancel(const std::string &) override {
@@ -51,11 +59,14 @@ class Fake final : public ISandboxRunner {
         return {"strict", "jit-friendly", "debug"};
     }
     std::vector<RunResult> history() const override {
-        return {};
+        return stored_.run_id.empty() ? std::vector<RunResult>{} : std::vector<RunResult>{stored_};
     }
     bool clean(const std::string &) override {
         return true;
     }
+
+  private:
+    RunResult stored_;
 };
 void unit() {
     auto j = detail::parse_json("{\"a\":[true,null,42,\"\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442\"]}");
@@ -172,6 +183,71 @@ void unit() {
     auto config = detail::config_from_json("{\"max_parallel\":4,\"max_history\":100}");
     require(config.max_parallel == 4 && config.max_history == 100, "config defaults");
     throws([] { detail::config_from_json("{\"max_parallel\":0}"); }, "invalid config rejected");
+
+    SecurityEvent event;
+    event.type = SecurityEventType::AccessDenied;
+    event.action = "access_check";
+    event.outcome = SecurityOutcome::Blocked;
+    event.source = "etw_kernel_general";
+    event.pid = 42;
+    event.target_pid = 43;
+    event.code = 5;
+    event.code_kind = "win32";
+    event.access_mask = 0x12019f;
+    event.target = "C:\\Program Files\\test.exe";
+    event.detail = "line1\nline2\r\t\"quoted\"";
+    detail::record_security_event(result, event);
+    detail::record_security_event(result, event);
+    require(result.security_events.size() == 1 && result.security_events[0].count == 2 &&
+                result.security_events[0].timestamp_ms > 0 &&
+                result.security_events[0].detail.find("\\x0A") != std::string::npos,
+            "security events are coalesced and sanitized");
+    auto security_json = to_json(result);
+    auto security_result = result_from_json(security_json);
+    require(security_result.security_events.size() == 1 && security_result.security_events[0].type == event.type &&
+                security_result.security_events[0].outcome == event.outcome &&
+                security_result.security_events[0].pid == 42 && security_result.security_events[0].target_pid == 43 &&
+                security_result.security_events[0].code == 5 && security_result.security_events[0].access_mask == 0x12019f &&
+                security_result.security_events[0].count == 2 && security_result.security_events[0].target == event.target,
+            "security event JSON round trip");
+    auto old = result_from_json("{\"run_id\":\"legacy\",\"termination_reason\":\"exit\"}");
+    require(old.security_events.empty() && old.security_events_dropped == 0, "legacy results default to no security events");
+    auto line = detail::security_line(result.security_events[0]);
+    require(line.find("access_mask=0x0012019F") != std::string::npos && line.find("count=2") != std::string::npos &&
+                line.find('\n') == std::string::npos && line.find("\\x22") != std::string::npos,
+            "security log line is bounded and safe");
+    auto escaped = detail::security_text(std::string(600, 'x'));
+    require(escaped.size() == 512 && escaped.find("...") == 509, "security text cap preserves a marker");
+    RunResult capped;
+    for (std::size_t i = 0; i < max_security_events + 3; ++i) {
+        SecurityEvent distinct;
+        distinct.target = std::to_string(i);
+        detail::record_security_event(capped, distinct);
+    }
+    require(capped.security_events.size() == max_security_events && capped.security_events_dropped == 3,
+            "security event cap records dropped distinct attempts");
+    auto capped_json = to_json(capped);
+    auto capped_result = result_from_json(capped_json);
+    require(capped_result.security_events.size() == max_security_events && capped_result.security_events_dropped == 3,
+            "security event cap survives JSON");
+    throws([] { result_from_json("{\"security_events\":[{\"type\":\"invalid\"}]}"); }, "unknown security type rejected");
+    throws([] { result_from_json("{\"security_events\":[{\"type\":\"spawn_attempt\",\"count\":0}]}"); },
+           "zero security count rejected");
+    throws([] { result_from_json("{\"security_events\":[{\"type\":\"spawn_attempt\",\"pid\":4294967296}]}"); },
+           "security PID range rejected");
+    auto fake_request = request;
+    fake_request.profile = "strict";
+    fake_request.run_id = new_run_id();
+    auto response = detail::parse_json(detail::handle_request(fake, detail::pipe_request("run", "", &fake_request)));
+    require(response.at("result").at("security_events").as_array().size() == 1, "protocol run includes security events");
+    auto history = detail::parse_json(detail::handle_request(fake, detail::pipe_request("inspect")));
+    require(history.at("results").as_array()[0].at("security_events").as_array().size() == 1 &&
+                history.at("results").as_array()[0].at("stdout").at("data").as_string().empty(),
+            "protocol history retains security events without stdout");
+    auto inspected = detail::parse_json(detail::handle_request(fake, detail::pipe_request("inspect", fake_request.run_id)));
+    require(inspected.at("results").as_array()[0].at("security_events").as_array().size() == 1 &&
+                inspected.at("results").as_array()[0].at("stdout").at("data").as_string() == "ok",
+            "protocol inspect retains security events and stdout");
 }
 int integration(const std::string &payload) {
 #ifdef _WIN32
@@ -195,12 +271,53 @@ int integration(const std::string &payload) {
     request.arguments = {"echo", "hello"};
     auto r = runner->run(request);
     require(r.reason == Reason::Exit && r.stdout_stream.data == "hello\n", "integration stdout");
+#ifndef _WIN32
+    require(r.security_events.empty(), "Linux development backend reports no security events");
+#endif
     request.arguments = {"stderr"};
     r = runner->run(request);
     require(r.reason == Reason::Exit && r.stderr_stream.data == "error text\n", "integration stderr");
     request.arguments = {"exit42"};
     r = runner->run(request);
     require(r.reason == Reason::Exit && r.exit_code == 42, "integration exit code");
+    require(std::none_of(r.security_events.begin(), r.security_events.end(),
+                         [](const SecurityEvent &event) { return event.type == SecurityEventType::SpawnAttempt; }),
+            "ordinary exit is not a spawn attempt");
+#ifdef _WIN32
+    request.arguments = {"spawn"};
+    request.run_id = new_run_id();
+    auto spawn_id = request.run_id;
+    r = runner->run(request);
+    require(r.reason == Reason::SpawnAttempt &&
+                std::any_of(r.security_events.begin(), r.security_events.end(), [](const SecurityEvent &event) {
+                    return event.type == SecurityEventType::SpawnAttempt && event.pid &&
+                           (event.source == "job_object" || event.source == "process_exit");
+                }),
+            "Windows child creation reports a structured security attempt");
+    auto inspected = runner->inspect(spawn_id);
+    require(std::any_of(inspected.security_events.begin(), inspected.security_events.end(),
+                        [](const SecurityEvent &event) { return event.type == SecurityEventType::SpawnAttempt; }),
+            "Windows inspect retains security attempts");
+    request.run_id.clear();
+    request.arguments = {"access"};
+    r = runner->run(request);
+    require(r.reason == Reason::Exit && r.exit_code == 0, "Windows protected file access is denied");
+    bool general_available = std::none_of(r.warnings.begin(), r.warnings.end(), [](const std::string &item) {
+        return item.find("ETW kernel access checks unavailable") != std::string::npos ||
+               item.find("ETW security audit session unavailable") != std::string::npos ||
+               item.find("ETW security audit consumer unavailable") != std::string::npos;
+    });
+    if (general_available) {
+        auto found = std::any_of(r.security_events.begin(), r.security_events.end(), [](const SecurityEvent &event) {
+            return event.type == SecurityEventType::AccessDenied && event.source == "etw_kernel_general";
+        });
+        std::cout << (found ? "Windows ETW access check observed\n" : "Windows ETW access check not observed\n");
+    } else {
+        for (const auto &warning : r.warnings)
+            if (warning.find("ETW") != std::string::npos)
+                std::cout << warning << '\n';
+    }
+#endif
     request.arguments = {"stdin"};
     request.stdin_data = "input data";
     r = runner->run(request);

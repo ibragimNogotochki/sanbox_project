@@ -291,6 +291,7 @@ void serve_pipe(const RunnerConfig &config, std::atomic<bool> &stopping) {
     for (auto &worker : workers)
         if (worker.first.joinable())
             worker.first.join();
+    shutdown_security_trace();
 }
 
 void install_service(const std::string &executable) {

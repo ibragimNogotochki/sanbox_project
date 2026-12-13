@@ -34,6 +34,40 @@ int main(int argc, char **argv) {
     }
     if (mode == "exit42")
         return 42;
+    if (mode == "spawn") {
+#ifdef _WIN32
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        wchar_t command[] = L"cmd.exe /c exit 0";
+        if (CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                           &process)) {
+            TerminateProcess(process.hProcess, 1);
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+            return 99;
+        }
+        auto code = GetLastError();
+        return code == ERROR_NOT_ENOUGH_QUOTA || code == ERROR_ACCESS_DENIED || code == ERROR_NOT_SUPPORTED ? 1816
+                                                                                                            : 99;
+#else
+        return 0;
+#endif
+    }
+    if (mode == "access") {
+#ifdef _WIN32
+        wchar_t path[] = L"C:\\Windows\\System32\\kernel32.dll";
+        HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                  OPEN_EXISTING, 0, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            CloseHandle(file);
+            return 99;
+        }
+        return GetLastError() == ERROR_ACCESS_DENIED ? 0 : 99;
+#else
+        return 0;
+#endif
+    }
     if (mode == "stdin") {
         std::string data((std::istreambuf_iterator<char>(std::cin)), std::istreambuf_iterator<char>());
         std::cout << data;

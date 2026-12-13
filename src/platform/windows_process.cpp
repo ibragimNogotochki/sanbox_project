@@ -236,7 +236,7 @@ void capture(HANDLE handle, StreamResult &stream, std::uint64_t &total, std::uin
         }
     }
 }
-void drain_job(HANDLE iocp, HANDLE job, DWORD pid, RunResult &result, bool &zero) {
+void drain_job(HANDLE iocp, HANDLE job, DWORD pid, RunResult &result, bool &zero, SecurityTraceSubscription &trace) {
     while (true) {
         DWORD message = 0;
         ULONG_PTR key = 0;
@@ -257,12 +257,32 @@ void drain_job(HANDLE iocp, HANDLE job, DWORD pid, RunResult &result, bool &zero
             zero = true;
             break;
         case JOB_OBJECT_MSG_NEW_PROCESS:
-            if (pid && event_pid && event_pid != pid)
+            if (pid && event_pid && event_pid != pid) {
+                SecurityEvent event;
+                event.type = SecurityEventType::SpawnAttempt;
+                event.action = "new_process";
+                event.outcome = SecurityOutcome::Observed;
+                event.source = "job_object";
+                event.pid = pid;
+                event.target_pid = event_pid;
+                event.detail = "additional process appeared in the job (active process limit is 1)";
+                record_security_event(result, event);
+                trace.track(event_pid);
                 set_reason(result, Reason::SpawnAttempt);
+            }
             break;
-        case JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT:
+        case JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT: {
+            SecurityEvent event;
+            event.type = SecurityEventType::SpawnAttempt;
+            event.action = "active_process_limit";
+            event.outcome = SecurityOutcome::Blocked;
+            event.source = "job_object";
+            event.pid = event_pid ? event_pid : pid;
+            event.detail = "job rejected an attempt to exceed the active process limit (1)";
+            record_security_event(result, event);
             set_reason(result, Reason::SpawnAttempt);
             break;
+        }
         case JOB_OBJECT_MSG_END_OF_PROCESS_TIME:
         case JOB_OBJECT_MSG_END_OF_JOB_TIME:
             set_reason(result, Reason::CpuLimit);
@@ -302,20 +322,32 @@ void metrics(HANDLE job, HANDLE process, RunResult &result) {
     if (!result.metrics.processes)
         result.metrics.processes = 1;
 }
-void map_exit(RunResult &result, DWORD code) {
+void map_exit(RunResult &result, DWORD code, DWORD pid) {
     result.exit_code = code;
     if (code == 0xC0000017U || code == 0xC000012DU || code == 1455U) {
         if (result.reason == Reason::Exit || result.reason == Reason::MemoryLimit)
             result.reason = Reason::MemoryLimitCommit;
-    } else if (code == 1816U && result.reason == Reason::Exit)
+    } else if (code == 1816U && result.reason == Reason::Exit) {
         result.reason = Reason::SpawnAttempt;
-    else if ((code & 0xC0000000U) == 0xC0000000U && result.reason == Reason::Exit)
+        if (std::none_of(result.security_events.begin(), result.security_events.end(),
+                         [](const SecurityEvent &event) { return event.type == SecurityEventType::SpawnAttempt; })) {
+            SecurityEvent event;
+            event.type = SecurityEventType::SpawnAttempt;
+            event.action = "process_exit_1816";
+            event.outcome = SecurityOutcome::Reported;
+            event.source = "process_exit";
+            event.pid = pid;
+            event.code = code;
+            event.code_kind = "win32";
+            event.detail = "payload returned 1816 (ERROR_NOT_ENOUGH_QUOTA); no Job notification confirmed the attempt";
+            record_security_event(result, event);
+        }
+    } else if ((code & 0xC0000000U) == 0xC0000000U && result.reason == Reason::Exit)
         result.reason = Reason::Crash;
 }
 } // namespace
 
-RunResult launch_native(const LaunchContext &context) {
-    RunResult result;
+void launch_native(const LaunchContext &context, RunResult &result) {
     result.run_id = context.run_id;
     result.profile = context.profile.name;
     result.reason = Reason::Exit;
@@ -446,6 +478,9 @@ RunResult launch_native(const LaunchContext &context) {
     verify_low_integrity(process_token.get());
     process_token.reset();
     query_policy(process.get(), result, context.profile);
+    auto trace_profile = context.profile;
+    trace_profile.child_policy = child_attribute;
+    SecurityTraceSubscription trace(pi.dwProcessId, trace_profile, win32k, result);
     input.read.reset();
     output.write.reset();
     errors.write.reset();
@@ -498,14 +533,14 @@ RunResult launch_native(const LaunchContext &context) {
             set_reason(result, Reason::Timeout);
         if (result.reason != Reason::Exit)
             terminate();
-        drain_job(iocp.get(), job.get(), pi.dwProcessId, result, zero);
+        drain_job(iocp.get(), job.get(), pi.dwProcessId, result, zero, trace);
         if (result.reason != Reason::Exit)
             terminate();
         if (!exited && WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0) {
             exited = true;
             if (!GetExitCodeProcess(process.get(), &exit_code))
                 win_check(false, "GetExitCodeProcess");
-            map_exit(result, exit_code);
+            map_exit(result, exit_code, pi.dwProcessId);
         }
         if (exited && zero)
             break;
@@ -530,7 +565,7 @@ RunResult launch_native(const LaunchContext &context) {
     if (!exited) {
         WaitForSingleObject(process.get(), 5000);
         if (GetExitCodeProcess(process.get(), &exit_code))
-            map_exit(result, exit_code);
+            map_exit(result, exit_code, pi.dwProcessId);
     }
     metrics(job.get(), process.get(), result);
     result.metrics.wall_ms =
@@ -543,7 +578,6 @@ RunResult launch_native(const LaunchContext &context) {
     process_guard.armed = false;
     thread.reset();
     process.reset();
-    return result;
 }
 
 } // namespace sandbox::detail

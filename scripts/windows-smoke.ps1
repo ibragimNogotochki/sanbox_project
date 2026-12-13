@@ -79,6 +79,26 @@ if (-not (Test-Path $payload)) { $payload = Join-Path $BuildDir 'Release\sandbox
 if (-not (Test-Path $payload)) { throw 'sandbox_payload.exe not found' }
 New-Item -ItemType Directory -Force -Path $payloadRoot | Out-Null
 Copy-Item $payload (Join-Path $payloadRoot 'sandbox_payload.exe') -Force
+$spawnId = [guid]::NewGuid().ToString()
+$spawnArgs = @('--json', 'run', '--profile', 'jit-friendly', '--exe', (Join-Path $payloadRoot 'sandbox_payload.exe'), '--arg', 'spawn', '--run-id', $spawnId)
+$spawn = Invoke-SandboxJson -Executable $cli -Arguments $spawnArgs
+if ($null -eq $spawn.Result -or $spawn.Result.termination_reason -ne 'spawn_attempt' -or @($spawn.Result.security_events | Where-Object { $_.type -eq 'spawn_attempt' }).Count -eq 0) {
+    throw "spawn security JSON failed (CLI exit $($spawn.ExitCode)): $($spawn.Output)"
+}
+$log = Join-Path $root 'sandbox.log'
+if (Test-Path $log) {
+    $logged = Get-Content $log -Tail 100 | Where-Object { $_ -like "*SECURITY run=$spawnId*spawn_attempt*" }
+    if (-not $logged) { throw "spawn security event not found in sandbox.log for $spawnId" }
+}
+$textArgs = @('run', '--profile', 'jit-friendly', '--exe', (Join-Path $payloadRoot 'sandbox_payload.exe'), '--arg', 'spawn')
+$text = Invoke-SandboxJson -Executable $cli -Arguments $textArgs
+if ($text.Output -notmatch 'security: .*type=spawn_attempt') { throw "spawn security text failed: $($text.Output)" }
+$child = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'run', '--profile', 'strict', '--exe', 'cmd.exe', '--arg', '/c', '--arg', 'cmd.exe /c exit 0')
+if ($null -ne $child.Result) {
+    $sources = @($child.Result.security_events | ForEach-Object { "$($_.type):$($_.source)" }) -join ', '
+    $auditWarnings = @($child.Result.warnings | Where-Object { $_ -like 'ETW *' }) -join '; '
+    Write-Host "strict child diagnostic: reason=$($child.Result.termination_reason) exit=$($child.Result.exit_code) events=[$sources] warnings=[$auditWarnings]"
+}
 $env:SANDBOX_INTEGRATION = '1'
 $tests = Join-Path $BuildDir 'sandbox_tests.exe'
 if (-not (Test-Path $tests)) { $tests = Join-Path $BuildDir 'Release\sandbox_tests.exe' }

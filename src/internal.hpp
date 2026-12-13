@@ -42,11 +42,14 @@ SANDBOX_API std::string path_string(const std::filesystem::path &path);
 SANDBOX_API std::filesystem::path path_from_utf8(const std::string &path);
 SANDBOX_API std::string service_data_root();
 SANDBOX_API std::string default_config_path();
-RunResult launch_native(const LaunchContext &context);
-RunResult launch_posix(const LaunchContext &context);
+void launch_native(const LaunchContext &context, RunResult &result);
+void launch_posix(const LaunchContext &context, RunResult &result);
 SANDBOX_API void emit_log(const std::string &path, const std::string &message);
 SANDBOX_API std::string timestamp();
 SANDBOX_API std::string failure(const std::string &message);
+SANDBOX_API std::string security_text(const std::string &value);
+SANDBOX_API std::string security_line(const SecurityEvent &event);
+SANDBOX_API void record_security_event(RunResult &result, SecurityEvent event);
 SANDBOX_API std::string utf8_from_wide(const std::wstring &text);
 SANDBOX_API std::wstring wide_from_utf8(const std::string &text);
 

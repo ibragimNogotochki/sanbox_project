@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -102,5 +103,18 @@ std::string copy_payload(const std::string &executable, const std::filesystem::p
 Handle restricted_token(const RunnerConfig &config);
 bool is_system();
 void verify_low_integrity(HANDLE token);
+class SecurityTraceSubscription {
+  public:
+    SecurityTraceSubscription(DWORD pid, const Profile &profile, bool win32k, RunResult &result);
+    ~SecurityTraceSubscription();
+    SecurityTraceSubscription(const SecurityTraceSubscription &) = delete;
+    SecurityTraceSubscription &operator=(const SecurityTraceSubscription &) = delete;
+    void track(DWORD pid);
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+void shutdown_security_trace();
 } // namespace sandbox::detail
 #endif
