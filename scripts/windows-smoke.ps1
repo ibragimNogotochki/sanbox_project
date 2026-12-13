@@ -12,6 +12,7 @@ function Invoke-SandboxJson {
     param([string]$Executable, [string[]]$Arguments)
     $oldErrorPreference = $ErrorActionPreference
     $oldNativePreference = $PSNativeCommandUseErrorActionPreference
+    $oldExitCode = $LASTEXITCODE
     $ErrorActionPreference = 'Continue'
     # A nonzero payload exit code is expected (for example, 42).
     $PSNativeCommandUseErrorActionPreference = $false
@@ -21,6 +22,7 @@ function Invoke-SandboxJson {
     } finally {
         $ErrorActionPreference = $oldErrorPreference
         $PSNativeCommandUseErrorActionPreference = $oldNativePreference
+        $global:LASTEXITCODE = if ($null -eq $oldExitCode) { 0 } else { $oldExitCode }
     }
     [string]$text = $lines -join [Environment]::NewLine
     $result = $null

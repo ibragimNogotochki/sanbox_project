@@ -19,12 +19,14 @@ function Get-TestArguments {
 }
 
 $PSNativeCommandUseErrorActionPreference = $true
+$global:LASTEXITCODE = 0
 $jsonCommand = 'Write-Output ''{"exit_code":42,"termination_reason":"exit"}''; exit 42'
 $json = Invoke-SandboxJson -Executable $hostExe -Arguments (Get-TestArguments $jsonCommand)
 if ($json.ExitCode -ne 42 -or $null -eq $json.Result -or $json.Result.exit_code -ne 42 -or $json.Result.termination_reason -ne 'exit') {
     throw "JSON/exit capture failed: $($json | ConvertTo-Json -Compress)"
 }
 if ($PSNativeCommandUseErrorActionPreference -ne $true) { throw 'Native command preference was not restored' }
+if ($LASTEXITCODE -ne 0) { throw 'Native exit code leaked after capture' }
 
 $invalid = Invoke-SandboxJson -Executable $hostExe -Arguments (Get-TestArguments 'Write-Output not-json; exit 2')
 if ($invalid.ExitCode -ne 2 -or $null -ne $invalid.Result -or $invalid.Output -ne 'not-json') {
