@@ -39,6 +39,10 @@ function Invoke-SandboxJson {
     }
     [pscustomobject]@{ ExitCode = $code; Output = $text; Result = $result }
 }
+function Write-SecurityDiagnostic {
+    param([string]$Message)
+    if ($env:GITHUB_ACTIONS) { Write-Host "::notice::$Message" } else { Write-Host $Message }
+}
 
 $root = 'C:\ProgramData\Sandbox'
 $payloadRoot = Join-Path $root 'payloads'
@@ -85,6 +89,8 @@ $spawn = Invoke-SandboxJson -Executable $cli -Arguments $spawnArgs
 if ($null -eq $spawn.Result -or $spawn.Result.termination_reason -ne 'spawn_attempt' -or @($spawn.Result.security_events | Where-Object { $_.type -eq 'spawn_attempt' }).Count -eq 0) {
     throw "spawn security JSON failed (CLI exit $($spawn.ExitCode)): $($spawn.Output)"
 }
+$spawnSources = @($spawn.Result.security_events | ForEach-Object { "$($_.type):$($_.source)" }) -join ', '
+Write-SecurityDiagnostic "spawn diagnostic: events=[$spawnSources]"
 $log = Join-Path $root 'sandbox.log'
 if (Test-Path $log) {
     $logged = Get-Content $log -Tail 100 | Where-Object { $_ -like "*SECURITY run=$spawnId*spawn_attempt*" }
@@ -97,7 +103,13 @@ $child = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'run', '--pr
 if ($null -ne $child.Result) {
     $sources = @($child.Result.security_events | ForEach-Object { "$($_.type):$($_.source)" }) -join ', '
     $auditWarnings = @($child.Result.warnings | Where-Object { $_ -like 'ETW *' }) -join '; '
-    Write-Host "strict child diagnostic: reason=$($child.Result.termination_reason) exit=$($child.Result.exit_code) events=[$sources] warnings=[$auditWarnings]"
+    Write-SecurityDiagnostic "strict child diagnostic: reason=$($child.Result.termination_reason) exit=$($child.Result.exit_code) events=[$sources] warnings=[$auditWarnings]"
+}
+$access = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'run', '--profile', 'jit-friendly', '--exe', (Join-Path $payloadRoot 'sandbox_payload.exe'), '--arg', 'access')
+if ($null -ne $access.Result) {
+    $sources = @($access.Result.security_events | ForEach-Object { "$($_.type):$($_.source)" }) -join ', '
+    $auditWarnings = @($access.Result.warnings | Where-Object { $_ -like 'ETW *' }) -join '; '
+    Write-SecurityDiagnostic "access diagnostic: reason=$($access.Result.termination_reason) exit=$($access.Result.exit_code) events=[$sources] warnings=[$auditWarnings]"
 }
 $env:SANDBOX_INTEGRATION = '1'
 $tests = Join-Path $BuildDir 'sandbox_tests.exe'
