@@ -407,17 +407,19 @@ RunResult launch_native(const LaunchContext &context) {
             break;
         }
         last = GetLastError();
-        if ((last == ERROR_NOT_SUPPORTED || last == ERROR_INVALID_PARAMETER) && job_attribute) {
+        if ((last == ERROR_NOT_SUPPORTED || last == ERROR_INVALID_PARAMETER || last == ERROR_INVALID_HANDLE) &&
+            job_attribute) {
             optional(result, "JOB_LIST (fallback AssignProcessToJobObject before ResumeThread)", last);
             job_attribute = false;
             continue;
         }
-        if ((last == ERROR_NOT_SUPPORTED || last == ERROR_INVALID_PARAMETER) && child_attribute) {
+        if ((last == ERROR_NOT_SUPPORTED || last == ERROR_INVALID_PARAMETER || last == ERROR_INVALID_HANDLE) &&
+            child_attribute) {
             optional(result, "child process attribute (job active process limit remains)", last);
             child_attribute = false;
             continue;
         }
-        if ((last == ERROR_NOT_SUPPORTED || last == ERROR_INVALID_PARAMETER) && win32k) {
+        if ((last == ERROR_NOT_SUPPORTED || last == ERROR_INVALID_PARAMETER || last == ERROR_INVALID_HANDLE) && win32k) {
             optional(result, "Win32k system call disable", last);
             win32k = false;
             continue;
