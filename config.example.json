@@ -1,0 +1,11 @@
+{
+  "runs_root": "C:\\ProgramData\\Sandbox\\runs",
+  "allowed_roots": ["C:\\ProgramData\\Sandbox\\payloads", "C:\\Windows\\System32"],
+  "identity": "sbx_user",
+  "profiles_file": "C:\\ProgramData\\Sandbox\\profiles.json",
+  "log_file": "C:\\ProgramData\\Sandbox\\sandbox.log",
+  "require_identity": true,
+  "allow_system_token": false,
+  "max_parallel": 4,
+  "max_history": 100
+}
