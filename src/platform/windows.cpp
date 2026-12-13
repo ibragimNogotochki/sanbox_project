@@ -268,6 +268,12 @@ void serve_pipe(const RunnerConfig &config, std::atomic<bool> &stopping) {
                     auto request = read_message(handle, 10000, 4U * 1024U * 1024U);
                     auto response = handle_request(*runner, request);
                     write_exact(handle, encode_frame(response), 10000);
+                    // DisconnectNamedPipe discards unread data. Wait for the client to consume the response first.
+                    if (!FlushFileBuffers(handle)) {
+                        auto code = GetLastError();
+                        if (code != ERROR_BROKEN_PIPE && code != ERROR_NO_DATA && code != ERROR_PIPE_NOT_CONNECTED)
+                            win_check(false, "FlushFileBuffers pipe");
+                    }
                 } catch (const std::exception &e) {
                     emit_log(config.log_file, std::string("PIPE ERROR: ") + e.what());
                 }
