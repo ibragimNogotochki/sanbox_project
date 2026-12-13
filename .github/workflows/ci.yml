@@ -10,12 +10,23 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        run: cmake --build build -j 2
+        shell: bash
+        run: |
+          set +e
+          cmake --build build -j 2 > build.log 2>&1
+          status=$?
+          cat build.log
+          exit "$status"
+      - name: Report compiler errors
+        if: failure()
+        shell: pwsh
+        run: ./scripts/report-build-errors.ps1 build.log
       - name: Tests (Linux development backend)
         run: ctest --test-dir build --output-on-failure
   windows:
     runs-on: windows-latest
     strategy:
+      fail-fast: false
       matrix:
         compiler: [msvc, clang-cl]
     steps:
@@ -30,7 +41,16 @@ jobs:
             cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release
           }
       - name: Build
-        run: cmake --build build -j 2
+        shell: pwsh
+        run: |
+          cmd /c "cmake --build build -j 2 > build.log 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content build.log
+          exit $code
+      - name: Report compiler errors
+        if: failure()
+        shell: pwsh
+        run: ./scripts/report-build-errors.ps1 build.log
       - name: Unit and safe tests (VM-only integration skipped)
         run: ctest --test-dir build --output-on-failure
       - name: Upload Windows artifacts
@@ -53,6 +73,15 @@ jobs:
       - name: Configure (Visual Studio generator)
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
       - name: Build
-        run: cmake --build build --config Release -j 2
+        shell: pwsh
+        run: |
+          cmd /c "cmake --build build --config Release -j 2 > build.log 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content build.log
+          exit $code
+      - name: Report compiler errors
+        if: failure()
+        shell: pwsh
+        run: ./scripts/report-build-errors.ps1 build.log
       - name: Unit, GUI resource and safe tests
         run: ctest --test-dir build -C Release --output-on-failure
