@@ -262,13 +262,14 @@ void serve_pipe(const RunnerConfig &config, std::atomic<bool> &stopping) {
         auto handle = pipe.release();
         active.fetch_add(1);
         try {
-            std::thread worker([handle, &runner, &active, done]() {
+            std::thread worker([handle, &runner, &active, &config, done]() {
                 Handle owned(handle);
                 try {
                     auto request = read_message(handle, 10000, 4U * 1024U * 1024U);
                     auto response = handle_request(*runner, request);
                     write_exact(handle, encode_frame(response), 10000);
-                } catch (const std::exception &) {
+                } catch (const std::exception &e) {
+                    emit_log(config.log_file, std::string("PIPE ERROR: ") + e.what());
                 }
                 DisconnectNamedPipe(handle);
                 active.fetch_sub(1);
