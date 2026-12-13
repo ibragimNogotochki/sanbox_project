@@ -71,6 +71,18 @@ ctest --test-dir build-vs -C Release --output-on-failure
 3. Если служба не стартует, выполните `SandboxService.exe --setup` и убедитесь, что `profiles.json` существует в `C:\ProgramData\Sandbox`.
 4. Обычный пользователь должен быть в группе `SandboxRunnerClients`; после добавления перелогиньтесь, чтобы обновить токен.
 
+## `windows-smoke.ps1`: `strict cmd.exe exit 42 failed`
+
+Код `42` здесь ожидается: CLI возвращает код payload, а JSON должен содержать `"exit_code":42` и `"termination_reason":"exit"`. Запустите ту же проверку отдельно в PowerShell от администратора и посмотрите полный JSON, включая `error` и `warnings`:
+
+```powershell
+.\build-vs\Release\sandboxctl.exe --json run --profile strict --exe cmd.exe --arg /c --arg exit --arg 42
+$LASTEXITCODE
+Get-Content C:\ProgramData\Sandbox\sandbox.log -Tail 30
+```
+
+Скрипт использует явные `--exe`/`--arg`, чтобы не зависеть от передачи `--` разными версиями PowerShell, и выводит полный ответ при ошибке. Если `ping` работает, но команда возвращает `internal_error`, ищите причину в поле `error` и логе службы. Если служба была установлена из другого каталога сборки, проверьте `sc.exe qc SandboxRunner`: `--install` не меняет путь уже зарегистрированной службы.
+
 ## `CreateProcessAsUser`: 1314 / 5
 
 - Служба должна работать как LocalSystem; `--console` от обычного пользователя не заменяет SCM-службу.

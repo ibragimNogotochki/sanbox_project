@@ -79,6 +79,9 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Configure (Visual Studio generator)
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Test Windows smoke script helpers
+        shell: pwsh
+        run: ./tests/windows_smoke_helpers.ps1
       - name: Build
         shell: pwsh
         run: |

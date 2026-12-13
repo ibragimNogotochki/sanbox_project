@@ -100,7 +100,7 @@ GUI — только контроллер; payload по-прежнему дол�
 
 ```powershell
 # Microsoft-signed cmd.exe, встроенная команда (без дочернего процесса)
-.\build\Release\sandboxctl.exe --json run --profile strict -- 'cmd.exe /c exit 42'
+.\build\Release\sandboxctl.exe --json run --profile strict --exe cmd.exe --arg /c --arg exit --arg 42
 
 # Собственный EXE: положите его в доверенный каталог от администратора
 Copy-Item .\myapp.exe C:\ProgramData\Sandbox\payloads\myapp.exe
