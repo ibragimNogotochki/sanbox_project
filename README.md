@@ -63,7 +63,7 @@ ctest --test-dir build --output-on-failure
 ./build/sandboxctl --local --json run --profile jit-friendly -- /bin/echo 'hello sandbox'
 ```
 
-`ctest` на Linux запускает unit-тесты, тесты модели GUI и интеграционные тесты. На Windows hosted CI интеграционный тест пропускается без `SANDBOX_INTEGRATION=1`: реальные проверки нужно выполнять в VM с установленной службой.
+`ctest` на Linux запускает unit-тесты, тесты модели GUI и интеграционные тесты. В Windows matrix jobs CTest пропускает интеграционный тест без `SANDBOX_INTEGRATION=1`; отдельный Windows/Visual Studio job запускает службу и базовый smoke с интеграционными payload в одноразовой hosted VM. Для локальной полной проверки также нужна VM с установленной службой.
 
 ## Установка Windows-службы
 

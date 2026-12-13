@@ -110,11 +110,11 @@ jobs:
         run: ./scripts/report-build-errors.ps1 build.log
       - name: Unit, GUI resource and safe tests
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: Windows service strict smoke (disposable hosted VM)
+      - name: Windows service smoke (disposable hosted VM)
         shell: pwsh
         run: |
           try {
-            & ./scripts/windows-smoke.ps1 -BuildDir ./build -Setup -StrictOnly -ConfirmDisposableVM
+            & ./scripts/windows-smoke.ps1 -BuildDir ./build -Setup -ConfirmDisposableVM
           } catch {
             $PSNativeCommandUseErrorActionPreference = $false
             $log = 'C:\ProgramData\Sandbox\sandbox.log'
