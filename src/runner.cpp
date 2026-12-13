@@ -107,8 +107,9 @@ class LocalRunner final : public ISandboxRunner {
                     auto out = ctx.run_root / "out";
                     auto status = std::filesystem::symlink_status(out, ec);
                     if (std::filesystem::is_directory(status) && !std::filesystem::is_symlink(status)) {
-                        for (const auto &stream : {std::make_pair("stdout.txt", &result.stdout_stream),
-                                                   std::make_pair("stderr.txt", &result.stderr_stream)}) {
+                        const std::pair<const char *, StreamResult *> streams[] = {
+                            {"stdout.txt", &result.stdout_stream}, {"stderr.txt", &result.stderr_stream}};
+                        for (const auto &stream : streams) {
                             auto target = out / stream.first;
                             auto target_status = std::filesystem::symlink_status(target, ec);
                             if (std::filesystem::is_symlink(target_status))

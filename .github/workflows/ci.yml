@@ -24,14 +24,21 @@ jobs:
       - name: Tests (Linux development backend)
         run: ctest --test-dir build --output-on-failure
   windows:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        compiler: [msvc, clang-cl]
+        include:
+          - compiler: msvc
+            os: windows-latest
+          - compiler: clang-cl
+            os: windows-2022
+            vsversion: '17.0'
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          vsversion: ${{ matrix.vsversion }}
       - name: Configure
         shell: pwsh
         run: |

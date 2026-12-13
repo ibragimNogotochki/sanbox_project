@@ -11,6 +11,8 @@
 #include <string_view>
 
 namespace {
+const LPCWSTR manifest_type = MAKEINTRESOURCEW(24); // RT_MANIFEST for wide resource APIs.
+
 struct ManifestCount {
     unsigned int names = 0;
     unsigned int languages = 0;
@@ -29,7 +31,7 @@ BOOL CALLBACK count_name(HMODULE module, LPCWSTR, LPWSTR name, LONG_PTR paramete
     ++count.names;
     if (IS_INTRESOURCE(name) && reinterpret_cast<ULONG_PTR>(name) == 1)
         count.has_application_id = true;
-    if (!EnumResourceLanguagesW(module, RT_MANIFEST, name, count_language, parameter))
+    if (!EnumResourceLanguagesW(module, manifest_type, name, count_language, parameter))
         count.ok = false;
     return TRUE;
 }
@@ -57,7 +59,7 @@ int main(int argc, char **argv) {
     }
 
     ManifestCount count;
-    if (!EnumResourceNamesW(module, RT_MANIFEST, count_name, reinterpret_cast<LONG_PTR>(&count))) {
+    if (!EnumResourceNamesW(module, manifest_type, count_name, reinterpret_cast<LONG_PTR>(&count))) {
         std::cerr << "cannot enumerate manifest resources: " << GetLastError() << '\n';
         FreeLibrary(module);
         return 1;
@@ -69,7 +71,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(1), RT_MANIFEST);
+    HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(1), manifest_type);
     HGLOBAL data = resource ? LoadResource(module, resource) : nullptr;
     const char *bytes = data ? static_cast<const char *>(LockResource(data)) : nullptr;
     const DWORD size = resource ? SizeofResource(module, resource) : 0;
