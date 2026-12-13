@@ -45,18 +45,28 @@ $service = Join-Path $BuildDir 'SandboxService.exe'
 if (-not (Test-Path $cli)) { $cli = Join-Path $BuildDir 'Release\sandboxctl.exe'; $service = Join-Path $BuildDir 'Release\SandboxService.exe' }
 if (-not (Test-Path $cli)) { throw 'Build the project first: cmake --build build --config Release' }
 if ($Setup) {
-    & $service --setup
-    if ($LASTEXITCODE -ne 0) { throw 'Service setup failed.' }
-    & $service --install
-    if ($LASTEXITCODE -ne 0) { throw 'Service install failed.' }
-    & $service --start
-    if ($LASTEXITCODE -ne 0) { throw 'Service start failed.' }
+    foreach ($command in @('--setup', '--install', '--start')) {
+        $serviceResult = Invoke-SandboxJson -Executable $service -Arguments @($command)
+        if ($serviceResult.ExitCode -ne 0) { throw "Service $command failed (exit $($serviceResult.ExitCode)): $($serviceResult.Output)" }
+    }
 }
 $ready = $false
-for ($i = 0; $i -lt 10; $i++) { try { & $cli ping; if ($LASTEXITCODE -eq 0) { $ready = $true; break } } catch { } Start-Sleep -Milliseconds 500 }
-if (-not $ready) { throw 'Service did not become ready.' }
-& $cli profiles
-if ($LASTEXITCODE -ne 0) { throw 'profiles failed.' }
+$lastPing = $null
+for ($i = 0; $i -lt 30; $i++) {
+    $lastPing = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'ping')
+    if ($lastPing.ExitCode -eq 0 -and $null -ne $lastPing.Result -and $lastPing.Result.pong -eq $true) { $ready = $true; break }
+    Start-Sleep -Milliseconds 500
+}
+if (-not $ready) {
+    $details = @("Last ping (CLI exit $($lastPing.ExitCode)): $($lastPing.Output)")
+    $status = Get-Service -Name SandboxRunner -ErrorAction SilentlyContinue
+    if ($null -ne $status) { $details += "Service status: $($status.Status)" }
+    $log = Join-Path $root 'sandbox.log'
+    if (Test-Path $log) { $details += Get-Content $log -Tail 20 }
+    throw "Service did not become ready. $($details -join ' | ')"
+}
+$profiles = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'profiles')
+if ($profiles.ExitCode -ne 0) { throw "profiles failed (CLI exit $($profiles.ExitCode)): $($profiles.Output)" }
 $strict = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'run', '--profile', 'strict', '--exe', 'cmd.exe', '--arg', '/c', '--arg', 'exit', '--arg', '42')
 if ($strict.ExitCode -ne 42 -or $null -eq $strict.Result -or $strict.Result.exit_code -ne 42 -or $strict.Result.termination_reason -ne 'exit') {
     throw "strict cmd.exe exit 42 failed (CLI exit $($strict.ExitCode)): $($strict.Output)"
