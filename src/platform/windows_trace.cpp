@@ -53,16 +53,21 @@ void add_warning(RunResult &result, const std::string &message) {
         result.warnings.push_back(message);
 }
 
-bool property_dword(const EVENT_RECORD &record, const wchar_t *name, DWORD &value) {
+template <class T> bool property_dword(const EVENT_RECORD &record, const wchar_t *name, T &value) {
+    static_assert(sizeof(T) == sizeof(DWORD), "ETW DWORD property must be 32 bits");
     PROPERTY_DATA_DESCRIPTOR descriptor{};
     descriptor.PropertyName = reinterpret_cast<ULONGLONG>(name);
     descriptor.ArrayIndex = ULONG_MAX;
     ULONG size = 0;
+    DWORD raw = 0;
     if (TdhGetPropertySize(const_cast<PEVENT_RECORD>(&record), 0, nullptr, 1, &descriptor, &size) != ERROR_SUCCESS ||
-        size != sizeof(value))
+        size != sizeof(raw))
         return false;
-    return TdhGetProperty(const_cast<PEVENT_RECORD>(&record), 0, nullptr, 1, &descriptor, size,
-                          reinterpret_cast<PBYTE>(&value)) == ERROR_SUCCESS;
+    if (TdhGetProperty(const_cast<PEVENT_RECORD>(&record), 0, nullptr, 1, &descriptor, size,
+                       reinterpret_cast<PBYTE>(&raw)) != ERROR_SUCCESS)
+        return false;
+    value = static_cast<T>(raw);
+    return true;
 }
 bool property_string(const EVENT_RECORD &record, const wchar_t *name, std::wstring &value) {
     PROPERTY_DATA_DESCRIPTOR descriptor{};
@@ -193,7 +198,7 @@ std::string utf8(const std::wstring &value) {
     }
 }
 bool looks_like_path(const std::wstring &value) {
-    return !value.empty() && (value[0] == L'\\' || value.size() >= 2 && value[1] == L':');
+    return !value.empty() && (value[0] == L'\\' || (value.size() >= 2 && value[1] == L':'));
 }
 
 struct RunTrace {
