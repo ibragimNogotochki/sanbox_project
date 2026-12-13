@@ -79,14 +79,24 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Configure (Visual Studio generator)
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-      - name: Test Windows smoke script helpers
+      - name: Validate Windows smoke PowerShell syntax
         shell: pwsh
         run: |
           $tokens = $null
           $parseErrors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tests/windows_smoke_helpers.ps1'), [ref]$tokens, [ref]$parseErrors) | Out-Null
-          if ($parseErrors.Count) { $parseErrors | ForEach-Object { Write-Output "::error::$($_.Message)" }; exit 1 }
-          try { & ./tests/windows_smoke_helpers.ps1 } catch { Write-Output "::error::$($_.Exception.Message)"; exit 1 }
+          foreach ($path in @('scripts/windows-smoke.ps1', 'tests/windows_smoke_helpers.ps1')) {
+            [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $path), [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count) { $parseErrors | ForEach-Object { Write-Host "::error::$($_.Message)" }; exit 1 }
+          }
+      - name: Test Windows smoke script helpers
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $output = @(& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File ./tests/windows_smoke_helpers.ps1 2>&1)
+          $code = $LASTEXITCODE
+          $text = $output -join [Environment]::NewLine
+          Write-Host $text
+          if ($code -ne 0) { Write-Host "::error::$($text -replace '\r?\n', ' ' -replace '%', '%25')"; exit $code }
       - name: Build
         shell: pwsh
         run: |
