@@ -43,6 +43,20 @@ ctest --test-dir build-vs -C Release --output-on-failure
 
 MSBuild 18 обычно означает Visual Studio 2026 / Build Tools 18. Для этого генератора нужен CMake 4.2+; проверьте `cmake --help` и при необходимости укажите `-G "Visual Studio 18 2026"`. Для VS 2022 используется `-G "Visual Studio 17 2022"`. Если CMake не видит установленный Visual Studio, установите в Visual Studio Installer компонент **Desktop development with C++** и Windows SDK, затем откройте Developer PowerShell.
 
+### `CVT1100` / `LNK1123`: дублирующийся ресурс `MANIFEST`, имя `1`, язык `0x0409`
+
+MSVC/Visual Studio по умолчанию генерирует манифест приложения, а `sandboxgui.rc` уже встраивает `sandboxgui.manifest` с тем же ID `1`. В результате появляются два ресурса `RT_MANIFEST/1`, и `CVTRES` отклоняет дубликат; `LNK1123` — следствие этой ошибки. В CMake для `sandboxgui` отключена автоматическая генерация (`/MANIFEST:NO`), но собственный манифест остаётся в `.rc`: он задаёт Common Controls v6, DPI и запуск без повышения прав. Не отключайте `/WX` и не удаляйте `.rc` или манифест.
+
+После обновления репозитория повторно настройте существующий каталог сборки и соберите:
+
+```powershell
+cmake -S . -B build-vs -A x64
+cmake --build build-vs --config Release
+ctest --test-dir build-vs -C Release --output-on-failure
+```
+
+Тест `sandbox.gui.resources` проверяет, что в `sandboxgui.exe` ровно один манифест с ID `1` и что он содержит настройки приложения.
+
 ## GUI показывает «Служба: офлайн»
 
 1. Запустите `SandboxService.exe --start` от администратора и нажмите «Проверить службу».

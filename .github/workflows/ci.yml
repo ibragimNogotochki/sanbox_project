@@ -45,3 +45,14 @@ jobs:
             build/sandboxgui.exe
             build/profiles.json
             build/config.example.json
+  windows-vs:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure (Visual Studio generator)
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build --config Release -j 2
+      - name: Unit, GUI resource and safe tests
+        run: ctest --test-dir build -C Release --output-on-failure
