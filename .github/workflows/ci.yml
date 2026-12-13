@@ -81,7 +81,12 @@ jobs:
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
       - name: Test Windows smoke script helpers
         shell: pwsh
-        run: ./tests/windows_smoke_helpers.ps1
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tests/windows_smoke_helpers.ps1'), [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count) { $parseErrors | ForEach-Object { Write-Output "::error::$($_.Message)" }; exit 1 }
+          try { & ./tests/windows_smoke_helpers.ps1 } catch { Write-Output "::error::$($_.Exception.Message)"; exit 1 }
       - name: Build
         shell: pwsh
         run: |
