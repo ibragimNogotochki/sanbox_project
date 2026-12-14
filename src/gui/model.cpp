@@ -308,6 +308,36 @@ std::string security_outcome(SecurityOutcome outcome) {
     }
     return "наблюдалось";
 }
+std::string security_detail(const std::string &detail) {
+    if (detail == "additional process appeared in the job (active process limit is 1)")
+        return "в Job появился дополнительный процесс (лимит активных процессов: 1)";
+    if (detail == "job rejected an attempt to exceed the active process limit (1)")
+        return "Job отклонил попытку превысить лимит активных процессов (1)";
+    if (detail == "payload returned 1816 (ERROR_NOT_ENOUGH_QUOTA); no Job notification confirmed the attempt")
+        return "payload вернул 1816 (ERROR_NOT_ENOUGH_QUOTA); уведомление Job не подтвердило попытку";
+    if (detail == "termination reason reported without a more specific source")
+        return "причина завершения сообщена без более точного источника";
+    if (detail == "Windows reported a process mitigation violation")
+        return "Windows сообщил о нарушении митигации процесса";
+    if (detail == "Windows reported a mitigation warning; the event does not confirm enforcement")
+        return "Windows сообщил предупреждение митигации; применение запрета не подтверждено";
+    if (detail == "Windows kernel file operation returned a security denial")
+        return "операция Windows с файлом вернула отказ в доступе";
+    if (detail == "Windows kernel registry operation returned a security denial")
+        return "операция Windows с реестром вернула отказ в доступе";
+    const std::string prefix = "Windows reported a failed access check";
+    if (detail.rfind(prefix, 0) == 0) {
+        auto suffix = detail.substr(prefix.size());
+        auto object = suffix.find("; object type: ");
+        if (object != std::string::npos)
+            suffix.replace(object, 15, "; тип объекта: ");
+        auto mode = suffix.find("; mode: ");
+        if (mode != std::string::npos)
+            suffix.replace(mode, 8, "; режим: ");
+        return "Windows сообщил об отказе при проверке доступа" + detail::security_text(suffix);
+    }
+    return detail::security_text(detail);
+}
 std::string security_source(const std::string &source) {
     if (source == "job_object")
         return "Job Object";
@@ -375,7 +405,7 @@ std::string security_text(const RunResult &result) {
         if (event.count > 1)
             text += "; ×" + std::to_string(event.count);
         if (!event.detail.empty())
-            text += "; " + detail::security_text(event.detail);
+            text += "; " + security_detail(event.detail);
     }
     if (result.security_events_dropped) {
         if (!text.empty())

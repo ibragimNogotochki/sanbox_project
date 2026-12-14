@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -218,6 +219,8 @@ void unit() {
             "security log line is bounded and safe");
     auto escaped = detail::security_text(std::string(600, 'x'));
     require(escaped.size() == 512 && escaped.find("...") == 509, "security text cap preserves a marker");
+    auto controls = detail::security_text("\xc2\x9b\xe2\x80\x8b\xe2\x80\xae" + std::string(1, static_cast<char>(0xff)));
+    require(controls == "\\u009B\\u200B\\u202E\\xFF", "security text escapes terminal and bidi controls");
     RunResult capped;
     for (std::size_t i = 0; i < max_security_events + 3; ++i) {
         SecurityEvent distinct;
@@ -239,6 +242,10 @@ void unit() {
     auto capped_result = result_from_json(capped_json);
     require(capped_result.security_events.size() == max_security_events && capped_result.security_events_dropped == 6,
             "security event cap survives JSON");
+    capped.security_events_dropped = std::numeric_limits<std::uint64_t>::max();
+    detail::record_security_event(capped, overflow);
+    require(capped.security_events_dropped == std::numeric_limits<std::uint64_t>::max(),
+            "security overflow counter saturates");
     throws([] { result_from_json("{\"security_events\":[{\"type\":\"invalid\"}]}"); }, "unknown security type rejected");
     throws([] { result_from_json("{\"security_events\":[{\"type\":\"spawn_attempt\",\"count\":0}]}"); },
            "zero security count rejected");

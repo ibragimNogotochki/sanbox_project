@@ -211,10 +211,9 @@ bool raw_mitigation(const EVENT_RECORD &record, bool bytes, bool aligned, DWORD 
     }
     return true;
 }
-void raw_general(const EVENT_RECORD &record, std::wstring &object_type, std::wstring &target) {
+void raw_general(const EVENT_RECORD &record, std::wstring &mode, std::wstring &object_type, std::wstring &target) {
     Payload data(record);
-    std::wstring ignored;
-    (void)data.null_string(ignored); // Mode
+    (void)data.null_string(mode);
     (void)data.null_string(object_type);
     (void)data.null_string(target);
 }
@@ -304,7 +303,7 @@ struct RunTrace {
     std::uint64_t started = 0;
     bool closing = false;
     bool loss_baseline = false;
-    std::uint64_t lost_start = 0;
+    std::uint64_t lost_start = 0, buffers_lost_start = 0;
     RunResult events;
     std::mutex mutex;
 };
@@ -341,7 +340,6 @@ class Trace {
         log.LoggerName = name_.data();
         log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
         log.EventRecordCallback = event_callback;
-        log.BufferCallback = buffer_callback;
         log.Context = this;
         consumer_ = OpenTraceW(&log);
         if (consumer_ == INVALID_PROCESSTRACE_HANDLE) {
@@ -400,9 +398,11 @@ class Trace {
     void add(DWORD pid, const std::shared_ptr<RunTrace> &state) {
         if (!pid)
             return;
+        auto loss = loss_counts();
         std::lock_guard<std::mutex> lock(mutex_);
         if (!state->loss_baseline) {
-            state->lost_start = lost_.load();
+            state->lost_start = loss.events;
+            state->buffers_lost_start = loss.buffers;
             state->loss_baseline = true;
         }
         runs_[pid] = state;
@@ -426,10 +426,13 @@ class Trace {
         auto process_error = process_error_.load();
         if (process_error)
             add_warning(result, warning("security audit consumer", process_error));
-        auto lost = lost_.load();
-        if (lost > state->lost_start)
-            add_warning(result, "ETW security audit lost " + std::to_string(lost - state->lost_start) +
+        auto loss = loss_counts();
+        if (loss.events > state->lost_start)
+            add_warning(result, "ETW security audit lost " + std::to_string(loss.events - state->lost_start) +
                                     " event(s); some attempts may be missing");
+        if (loss.buffers > state->buffers_lost_start)
+            add_warning(result, "ETW security audit lost " + std::to_string(loss.buffers - state->buffers_lost_start) +
+                                    " real-time buffer(s); some attempts may be missing");
         {
             std::lock_guard<std::mutex> lock(mutex_);
             for (auto it = runs_.begin(); it != runs_.end();) {
@@ -461,6 +464,22 @@ class Trace {
         EVENT_TRACE_PROPERTIES properties{};
         wchar_t name[128]{};
     };
+    struct Loss {
+        std::uint64_t events = 0, buffers = 0;
+    };
+    Loss loss_counts() {
+        if (!session_)
+            return {};
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        TraceProperties stats{};
+        stats.properties.Wnode.BufferSize = static_cast<ULONG>(sizeof(stats));
+        stats.properties.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        stats.properties.LoggerNameOffset = static_cast<ULONG>(offsetof(TraceProperties, name));
+        std::copy(name_.begin(), name_.end(), stats.name);
+        if (ControlTraceW(session_, nullptr, &stats.properties, EVENT_TRACE_CONTROL_QUERY) != ERROR_SUCCESS)
+            return {};
+        return {stats.properties.EventsLost, stats.properties.RealTimeBuffersLost};
+    }
     struct FileRequest {
         std::shared_ptr<RunTrace> state;
         DWORD pid = 0;
@@ -492,8 +511,12 @@ class Trace {
             else
                 ++it;
         }
-        if (files_.size() >= max_pending_files && !files_.count(irp))
-            files_.erase(files_.begin());
+        if (files_.size() >= max_pending_files && !files_.count(irp)) {
+            auto oldest = std::min_element(files_.begin(), files_.end(), [](const auto &left, const auto &right) {
+                return left.second.time < right.second.time;
+            });
+            files_.erase(oldest);
+        }
         files_[irp] = {state, record.EventHeader.ProcessId, std::move(target), now};
     }
     void file_end(const EVENT_RECORD &record) {
@@ -521,6 +544,10 @@ class Trace {
             auto it = files_.find(irp);
             if (it == files_.end())
                 return;
+            if (std::chrono::steady_clock::now() - it->second.time > std::chrono::seconds(10)) {
+                files_.erase(it);
+                return;
+            }
             request = std::move(it->second);
             files_.erase(it);
         }
@@ -617,12 +644,6 @@ class Trace {
         event.target = utf8(target);
         event.detail = "Windows kernel registry operation returned a security denial";
         append_event(state, event);
-    }
-    static ULONG WINAPI buffer_callback(PEVENT_TRACE_LOGFILEW log) {
-        auto self = static_cast<Trace *>(log->Context);
-        if (self && log->EventsLost)
-            self->lost_.fetch_add(log->EventsLost);
-        return TRUE;
     }
     static VOID WINAPI event_callback(PEVENT_RECORD record) {
         if (record && record->UserContext)
@@ -724,15 +745,19 @@ class Trace {
             append_event(state, event);
         } else if (provider_is(record.EventHeader.ProviderId, general_provider) &&
                    record.EventHeader.EventDescriptor.Id == 14 && record.EventHeader.EventDescriptor.Version == 0) {
+            // This Error-level event is emitted by SeLogAccessFailure, not for successful access checks.
             auto state = find(record.EventHeader.ProcessId);
             if (!state || (state->started && timestamp && timestamp < state->started && state->started - timestamp > 100))
                 return;
-            std::wstring object_type, target;
+            std::wstring mode, object_type, target;
+            bool has_mode = property_string(record, L"Mode", mode);
             bool has_type = property_string(record, L"ObjectType", object_type);
             bool has_target = property_string(record, L"ObjectName", target);
-            if (!has_type || !has_target) {
-                std::wstring raw_type, raw_target;
-                raw_general(record, raw_type, raw_target);
+            if (!has_mode || !has_type || !has_target) {
+                std::wstring raw_mode, raw_type, raw_target;
+                raw_general(record, raw_mode, raw_type, raw_target);
+                if (!has_mode)
+                    mode = raw_mode;
                 if (!has_type)
                     object_type = raw_type;
                 if (!has_target)
@@ -752,6 +777,8 @@ class Trace {
             event.detail = "Windows reported a failed access check";
             if (!object_type.empty())
                 event.detail += "; object type: " + utf8(object_type);
+            if (!mode.empty())
+                event.detail += "; mode: " + utf8(mode);
             append_event(state, event);
         } else if (provider_is(record.EventHeader.ProviderId, registry_provider)) {
             if (record.EventHeader.EventDescriptor.Version != 0)
@@ -783,7 +810,6 @@ class Trace {
     std::mutex mutex_, control_mutex_;
     std::map<DWORD, std::shared_ptr<RunTrace>> runs_;
     std::map<std::uint64_t, FileRequest> files_;
-    std::atomic<std::uint64_t> lost_{0};
     std::atomic<ULONG> process_error_{0};
     bool mitigation_ = false, general_ = false, registry_ = false, file_ = false;
     std::string session_warning_, mitigation_warning_, general_warning_, registry_warning_, file_warning_;

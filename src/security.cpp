@@ -66,8 +66,9 @@ std::string security_text(const std::string &value) {
                 std::uint32_t code = c & (length == 2 ? 0x1fU : length == 3 ? 0x0fU : 7U);
                 for (std::size_t j = 1; j < length; ++j)
                     code = (code << 6) | (static_cast<unsigned char>(value[i + j]) & 0x3fU);
-                if (code == 0x85 || code == 0x2028 || code == 0x2029 || (code >= 0x202a && code <= 0x202e) ||
-                    (code >= 0x2066 && code <= 0x2069) || code == 0xfeff)
+                if ((code >= 0x80 && code <= 0x9f) || code == 0x200b || code == 0x2028 || code == 0x2029 ||
+                    (code >= 0x202a && code <= 0x202e) || code == 0x2060 || (code >= 0x2066 && code <= 0x2069) ||
+                    code == 0xfeff)
                     escape_unicode(part, code);
                 else
                     part = value.substr(i, length);

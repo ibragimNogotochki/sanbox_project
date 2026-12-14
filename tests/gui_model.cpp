@@ -93,13 +93,21 @@ int main() {
     event.type = SecurityEventType::AccessDenied;
     event.action = "file_open";
     event.source = "etw_kernel_file";
+    event.detail = "Windows kernel file operation returned a security denial";
     result.security_events.push_back(event);
     event.action = "registry_open_key";
     event.source = "etw_kernel_registry";
+    event.detail = "Windows kernel registry operation returned a security denial";
+    result.security_events.push_back(event);
+    event.action = "access_check";
+    event.source = "etw_kernel_general";
+    event.detail = "Windows reported a failed access check; object type: File; mode: AccessCheck";
     result.security_events.push_back(event);
     security = security_text(result);
     require(security.find("открытие файла") != std::string::npos && security.find("ETW: файлы") != std::string::npos &&
-                security.find("открытие ключа реестра") != std::string::npos && security.find("ETW: реестр") != std::string::npos,
-            "GUI localizes file and registry access attempts");
+                security.find("открытие ключа реестра") != std::string::npos && security.find("ETW: реестр") != std::string::npos &&
+                security.find("операция Windows с файлом") != std::string::npos &&
+                security.find("тип объекта: File; режим: AccessCheck") != std::string::npos,
+            "GUI localizes file and registry access attempts and known details");
     return failures ? 1 : 0;
 }

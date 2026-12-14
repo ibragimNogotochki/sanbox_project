@@ -513,15 +513,15 @@ class App {
         move(IdResultStatus, rx, top + scale(22), rw, scale(22));
         move(IdRunId, rx, top + scale(48), rw, scale(18));
         move(IdMetrics, rx, top + scale(72), rw, scale(38));
-        int output_height = std::max(scale(60), (body_height - scale(340)) / 2);
+        int output_height = std::max(scale(50), (body_height - scale(360)) / 2);
         move(IdStdoutLabel, rx, top + scale(116), rw, scale(18));
         move(IdStdout, rx, top + scale(136), rw, output_height);
         int err_label = top + scale(146) + output_height;
         move(IdStderrLabel, rx, err_label, rw, scale(18));
         move(IdStderr, rx, err_label + scale(20), rw, output_height);
-        int security_y = top + body_height - scale(170);
+        int security_y = top + body_height - scale(190);
         move(IdSecurityLabel, rx, security_y, rw, scale(18));
-        move(IdSecurity, rx, security_y + scale(20), rw, scale(44));
+        move(IdSecurity, rx, security_y + scale(20), rw, scale(64));
         int warnings_y = top + body_height - scale(100);
         move(IdWarningsLabel, rx, warnings_y, rw, scale(18));
         move(IdWarnings, rx, warnings_y + scale(20), rw, scale(42));

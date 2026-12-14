@@ -101,7 +101,7 @@ $text = Invoke-SandboxJson -Executable $cli -Arguments $textArgs
 if ($text.Output -notmatch 'security: .*type=spawn_attempt') { throw "spawn security text failed: $($text.Output)" }
 $child = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'run', '--profile', 'strict', '--exe', 'cmd.exe', '--arg', '/c', '--arg', 'cmd.exe /c exit 0')
 if ($null -ne $child.Result) {
-    $sources = @($child.Result.security_events | ForEach-Object { "$($_.type):$($_.source)" }) -join ', '
+    $sources = @($child.Result.security_events | ForEach-Object { "$($_.type):$($_.source):$($_.action):$($_.target)" }) -join ', '
     $auditWarnings = @($child.Result.warnings | Where-Object { $_ -like 'ETW *' }) -join '; '
     Write-SecurityDiagnostic "strict child diagnostic: reason=$($child.Result.termination_reason) exit=$($child.Result.exit_code) events=[$sources] warnings=[$auditWarnings]"
 }
