@@ -171,6 +171,8 @@ CMake: `find_package(SandboxRunner CONFIG REQUIRED)` и `target_link_libraries(a
 
 ## Документация и тесты
 
+- [Подробное руководство по использованию](USAGE.md)
+- [Подробное объяснение того, как работает программа](HOW_IT_WORKS.md)
 - [Архитектура](docs/architecture.md)
 - [Модель угроз](docs/threat-model.md)
 - [Совместимость](docs/compatibility.md)
