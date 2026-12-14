@@ -68,6 +68,19 @@ int main(int argc, char **argv) {
         return 0;
 #endif
     }
+    if (mode == "registry") {
+#ifdef _WIN32
+        HKEY key = nullptr;
+        auto code = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services", 0, KEY_WRITE, &key);
+        if (code == ERROR_SUCCESS) {
+            RegCloseKey(key);
+            return 99;
+        }
+        return code == ERROR_ACCESS_DENIED ? 0 : 99;
+#else
+        return 0;
+#endif
+    }
     if (mode == "stdin") {
         std::string data((std::istreambuf_iterator<char>(std::cin)), std::istreambuf_iterator<char>());
         std::cout << data;

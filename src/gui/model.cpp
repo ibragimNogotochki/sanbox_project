@@ -267,6 +267,34 @@ std::string security_action(const std::string &action) {
         return "политика системных вызовов";
     if (action == "access_check")
         return "проверка доступа";
+    if (action == "file_open")
+        return "открытие файла";
+    if (action == "registry_create_key")
+        return "создание ключа реестра";
+    if (action == "registry_open_key")
+        return "открытие ключа реестра";
+    if (action == "registry_delete_key")
+        return "удаление ключа реестра";
+    if (action == "registry_query_key")
+        return "запрос ключа реестра";
+    if (action == "registry_set_value")
+        return "запись значения реестра";
+    if (action == "registry_delete_value")
+        return "удаление значения реестра";
+    if (action == "registry_query_value")
+        return "чтение значения реестра";
+    if (action == "registry_enumerate_key")
+        return "перечисление ключей реестра";
+    if (action == "registry_enumerate_value")
+        return "перечисление значений реестра";
+    if (action == "registry_query_multiple_values")
+        return "запрос нескольких значений реестра";
+    if (action == "registry_set_information")
+        return "изменение ключа реестра";
+    if (action == "registry_query_security")
+        return "чтение безопасности ключа реестра";
+    if (action == "registry_set_security")
+        return "изменение безопасности ключа реестра";
     return detail::security_text(action);
 }
 std::string security_outcome(SecurityOutcome outcome) {
@@ -289,6 +317,10 @@ std::string security_source(const std::string &source) {
         return "ETW: митигации";
     if (source == "etw_kernel_general")
         return "ETW: доступ к объектам";
+    if (source == "etw_kernel_file")
+        return "ETW: файлы";
+    if (source == "etw_kernel_registry")
+        return "ETW: реестр";
     if (source == "runner")
         return "контроллер";
     return detail::security_text(source);
@@ -348,7 +380,7 @@ std::string security_text(const RunResult &result) {
     if (result.security_events_dropped) {
         if (!text.empty())
             text += "\n";
-        text += "• Не сохранено отдельных событий: " + std::to_string(result.security_events_dropped);
+        text += "• Не сохранено наблюдений: " + std::to_string(result.security_events_dropped);
     }
     if (text.empty())
         return "Наблюдаемых попыток не зафиксировано.";

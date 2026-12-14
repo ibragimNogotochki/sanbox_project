@@ -123,7 +123,7 @@ struct RunResult {
     std::vector<std::string> warnings;
     std::string error;
     std::vector<SecurityEvent> security_events;
-    std::uint64_t security_events_dropped = 0; // Distinct events not retained after max_security_events.
+    std::uint64_t security_events_dropped = 0; // Observations not retained after max_security_events (including repeats).
 };
 
 struct RunnerConfig {

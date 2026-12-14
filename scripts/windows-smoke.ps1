@@ -111,6 +111,12 @@ if ($null -ne $access.Result) {
     $auditWarnings = @($access.Result.warnings | Where-Object { $_ -like 'ETW *' }) -join '; '
     Write-SecurityDiagnostic "access diagnostic: reason=$($access.Result.termination_reason) exit=$($access.Result.exit_code) events=[$sources] warnings=[$auditWarnings]"
 }
+$registry = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'run', '--profile', 'jit-friendly', '--exe', (Join-Path $payloadRoot 'sandbox_payload.exe'), '--arg', 'registry')
+if ($null -ne $registry.Result) {
+    $sources = @($registry.Result.security_events | ForEach-Object { "$($_.type):$($_.source)" }) -join ', '
+    $auditWarnings = @($registry.Result.warnings | Where-Object { $_ -like 'ETW *' }) -join '; '
+    Write-SecurityDiagnostic "registry diagnostic: reason=$($registry.Result.termination_reason) exit=$($registry.Result.exit_code) events=[$sources] warnings=[$auditWarnings]"
+}
 $env:SANDBOX_INTEGRATION = '1'
 $tests = Join-Path $BuildDir 'sandbox_tests.exe'
 if (-not (Test-Path $tests)) { $tests = Join-Path $BuildDir 'Release\sandbox_tests.exe' }

@@ -83,11 +83,23 @@ int main() {
     require(security.find("Попытка запуска процесса") != std::string::npos &&
                 security.find("заблокировано") != std::string::npos && security.find("Job Object") != std::string::npos &&
                 security.find("PID 42") != std::string::npos && security.find("целевой PID 43") != std::string::npos &&
-                security.find("×2") != std::string::npos && security.find("Не сохранено отдельных событий: 3") != std::string::npos &&
+                security.find("×2") != std::string::npos && security.find("Не сохранено наблюдений: 3") != std::string::npos &&
                 security.find("\\x0A") != std::string::npos,
             "GUI security details and dropped count");
     require(security_summary(result) == "2+3" && result_summary(result).find("попыток: 2+3") != std::string::npos &&
                 history_label(result).find("попыток: 2+3") != std::string::npos,
             "GUI security summary in result and history");
+    result.security_events.clear();
+    event.type = SecurityEventType::AccessDenied;
+    event.action = "file_open";
+    event.source = "etw_kernel_file";
+    result.security_events.push_back(event);
+    event.action = "registry_open_key";
+    event.source = "etw_kernel_registry";
+    result.security_events.push_back(event);
+    security = security_text(result);
+    require(security.find("открытие файла") != std::string::npos && security.find("ETW: файлы") != std::string::npos &&
+                security.find("открытие ключа реестра") != std::string::npos && security.find("ETW: реестр") != std::string::npos,
+            "GUI localizes file and registry access attempts");
     return failures ? 1 : 0;
 }

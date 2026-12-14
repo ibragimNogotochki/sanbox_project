@@ -226,9 +226,18 @@ void unit() {
     }
     require(capped.security_events.size() == max_security_events && capped.security_events_dropped == 3,
             "security event cap records dropped distinct attempts");
+    SecurityEvent overflow;
+    overflow.target = std::to_string(max_security_events);
+    detail::record_security_event(capped, overflow);
+    overflow.count = 2;
+    detail::record_security_event(capped, overflow);
+    SecurityEvent retained = capped.security_events[0];
+    detail::record_security_event(capped, retained);
+    require(capped.security_events_dropped == 6 && capped.security_events[0].count == 2,
+            "security overflow counts observations including repeats and coalesces retained events");
     auto capped_json = to_json(capped);
     auto capped_result = result_from_json(capped_json);
-    require(capped_result.security_events.size() == max_security_events && capped_result.security_events_dropped == 3,
+    require(capped_result.security_events.size() == max_security_events && capped_result.security_events_dropped == 6,
             "security event cap survives JSON");
     throws([] { result_from_json("{\"security_events\":[{\"type\":\"invalid\"}]}"); }, "unknown security type rejected");
     throws([] { result_from_json("{\"security_events\":[{\"type\":\"spawn_attempt\",\"count\":0}]}"); },
@@ -302,21 +311,24 @@ int integration(const std::string &payload) {
     request.arguments = {"access"};
     r = runner->run(request);
     require(r.reason == Reason::Exit && r.exit_code == 0, "Windows protected file access is denied");
-    bool general_available = std::none_of(r.warnings.begin(), r.warnings.end(), [](const std::string &item) {
-        return item.find("ETW kernel access checks unavailable") != std::string::npos ||
-               item.find("ETW security audit session unavailable") != std::string::npos ||
-               item.find("ETW security audit consumer unavailable") != std::string::npos;
+    auto access_found = std::any_of(r.security_events.begin(), r.security_events.end(), [](const SecurityEvent &event) {
+        return event.type == SecurityEventType::AccessDenied &&
+               (event.source == "etw_kernel_general" || event.source == "etw_kernel_file");
     });
-    if (general_available) {
-        auto found = std::any_of(r.security_events.begin(), r.security_events.end(), [](const SecurityEvent &event) {
-            return event.type == SecurityEventType::AccessDenied && event.source == "etw_kernel_general";
-        });
-        std::cout << (found ? "Windows ETW access check observed\n" : "Windows ETW access check not observed\n");
-    } else {
-        for (const auto &warning : r.warnings)
-            if (warning.find("ETW") != std::string::npos)
-                std::cout << warning << '\n';
-    }
+    std::cout << (access_found ? "Windows ETW access check observed\n" : "Windows ETW access check not observed\n");
+    for (const auto &warning : r.warnings)
+        if (warning.find("ETW") != std::string::npos)
+            std::cout << warning << '\n';
+    request.arguments = {"registry"};
+    r = runner->run(request);
+    require(r.reason == Reason::Exit && r.exit_code == 0, "Windows protected registry access is denied");
+    auto registry_found = std::any_of(r.security_events.begin(), r.security_events.end(), [](const SecurityEvent &event) {
+        return event.type == SecurityEventType::AccessDenied && event.source == "etw_kernel_registry";
+    });
+    std::cout << (registry_found ? "Windows ETW registry access observed\n" : "Windows ETW registry access not observed\n");
+    for (const auto &warning : r.warnings)
+        if (warning.find("ETW") != std::string::npos)
+            std::cout << warning << '\n';
 #endif
     request.arguments = {"stdin"};
     request.stdin_data = "input data";

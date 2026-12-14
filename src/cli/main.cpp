@@ -143,7 +143,7 @@ void print_result(const RunResult &result, bool json) {
     for (const auto &event : result.security_events)
         std::cerr << "security: " << detail::security_line(event) << '\n';
     if (result.security_events_dropped)
-        std::cerr << "security: " << result.security_events_dropped << " additional distinct event(s) not retained\n";
+        std::cerr << "security: " << result.security_events_dropped << " additional observation(s) not retained\n";
     for (const auto &warning : result.warnings)
         std::cerr << "warning: " << warning << '\n';
     if (!result.error.empty())
