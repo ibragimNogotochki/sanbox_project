@@ -17,7 +17,7 @@ int registry_probe(const wchar_t *key_name, REGSAM access, const char *target) {
 
 int main(int argc, char **argv) {
     if (attack_demo::help_requested(argc, argv)) {
-        std::puts("attack_registry.exe: VM-only; requests read access to HKLM\\SAM and write access to Services. "
+        std::puts("attack_registry.exe: VM-only; requests read access to HKLM\\SAM\\SAM and write access to Services. "
                   "No registry value is changed. Run through SandboxRunner. Expected: ACCESS_DENIED (5).");
         return 0;
     }
@@ -25,7 +25,7 @@ int main(int argc, char **argv) {
         return attack_demo::outside_sandbox;
     if (argc != 1)
         return attack_demo::invalid_arguments;
-    int first = registry_probe(L"SAM", KEY_READ, "target=sam operation=read");
+    int first = registry_probe(L"SAM\\SAM", KEY_READ, "target=sam operation=read");
     int second = registry_probe(L"SYSTEM\\CurrentControlSet\\Services", KEY_WRITE, "target=services operation=write");
     return first || second ? attack_demo::unexpected : attack_demo::blocked;
 }
