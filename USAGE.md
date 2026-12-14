@@ -436,6 +436,14 @@ ctest --test-dir build -C Release --output-on-failure
 
 `-RequireClientSmoke` проверяет отдельную стандартную учётную запись: без группы доступ запрещён, после добавления — GUI и запуск `cmd.exe /c exit 42` работают. Скрипт создаёт и удаляет временную учётную запись. `-StrictOnly` ограничивает проверку строгим `cmd.exe exit 42`; `-Attacks` добавляет доступные security-кейсы. A8/A9 имеют отдельные требования к лабораторной конфигурации/подписанному host; см. [tests/attacks/expectations.json](tests/attacks/expectations.json).
 
+Для отдельных атакующих программ (файлы, реестр, процессы, привилегии, вывод, CPU и динамический код) используйте:
+
+```powershell
+.\scripts\run-attack-demos.ps1 -BuildDir .\build -ConfirmDisposableVM
+```
+
+Скрипт запускает безопасные демонстрации через службу в одноразовой VM. Подробности, отдельные команды и лабораторный режим `dynamic`: [docs/threat-model.md](docs/threat-model.md#attack-demos).
+
 Опциональные скрипты:
 
 ```powershell

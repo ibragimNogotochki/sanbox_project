@@ -179,6 +179,7 @@ CMake: `find_package(SandboxRunner CONFIG REQUIRED)` и `target_link_libraries(a
 - [Troubleshooting](docs/troubleshooting.md)
 - [Графический интерфейс](docs/gui.md), [GUI-чеклист](docs/gui-checklist.md)
 - [Матрица атак A1–A20](tests/attacks/expectations.json)
+- [Отдельные атакующие программы и запуск в VM](docs/threat-model.md#attack-demos)
 - [Windows smoke/VM-скрипт](scripts/windows-smoke.ps1), [Hyper-V checkpoint](scripts/hyperv-snapshot.ps1), [опциональный firewall](scripts/configure-firewall.ps1), [нагрузка/краши](scripts/windows-stability.ps1)
 
 Пример VM-проверки (после сборки, от администратора):
@@ -186,6 +187,14 @@ CMake: `find_package(SandboxRunner CONFIG REQUIRED)` и `target_link_libraries(a
 ```powershell
 .\scripts\windows-smoke.ps1 -Setup -Attacks -ConfirmDisposableVM
 ```
+
+Отдельные атакующие EXE (файлы, реестр, процессы, привилегии, вывод, CPU и динамический код) можно запустить из VM:
+
+```powershell
+.\scripts\run-attack-demos.ps1 -BuildDir .\build -ConfirmDisposableVM
+```
+
+Подробности и лабораторный `dynamic`: [модель угроз](docs/threat-model.md#attack-demos).
 
 `--setup`/`--install`/`--start` можно заменить командами `sandboxctl setup|install|start`. Для удаления службы: `SandboxService.exe --stop`, затем `SandboxService.exe --uninstall`. Учётка и DPAPI-секрет не удаляются автоматически; удаляйте их вручную только если уверены, что они принадлежат этой установке.
 

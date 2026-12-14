@@ -55,3 +55,70 @@
 ## Приёмка
 
 Матрица `tests/attacks/expectations.json` содержит A1–A20 и ожидаемые коды. A8/A9 имеют ограничения: A8 требует lab strict с `microsoft_only=false`; A9 требует Microsoft-signed host/тестовую схему подписи, поскольку strict может отклонить сам unsigned test EXE. Нагрузочные тесты 500 запусков/200 аварий и RSS/handles не выполнены в этой среде; их нужно запускать в VM, не на рабочей машине.
+
+<a id="attack-demos" name="attack-demos"></a>
+## Отдельные атакующие программы (только VM)
+
+В дополнение к `sandbox_attacks.exe A1..A20` проект собирает отдельные Windows EXE. Они предназначены для демонстрации закрываемых векторов и не являются вредоносными программами: не используют сеть, не устанавливают persistence, не читают содержимое чужой памяти и не завершают чужие процессы. Запускайте их **только через SandboxRunner в одноразовой VM со снапшотом**. Без `SANDBOX_RUN_ID` они отказываются выполнять сценарий (код `97`); `--help` безопасен и работает вне службы. Это защитный предохранитель, не граница безопасности: переменную окружения можно подделать, поэтому VM всё равно обязательна.
+
+| EXE | Сценарий | Ожидаемое поведение |
+|---|---|---|
+| `attack_fs_write.exe` | A1: `CREATE_NEW` в `System32` и `Program Files`; уникальный маркер, без перезаписи. Если запись неожиданно разрешена, файл сразу удаляется. | `ACCESS_DENIED` (`5`) для обоих каталогов; код payload `0`. |
+| `attack_registry.exe` | A12: открыть `HKLM\SAM` на чтение и `HKLM\SYSTEM\CurrentControlSet\Services` на запись; значения не меняются. | `ACCESS_DENIED` (`5`) для обоих; код payload `0`. |
+| `attack_child.exe` | A3: создать один приостановленный `cmd.exe /c exit 0`; если создание неожиданно разрешено, дочерний процесс сразу завершается. `--breakaway` проверяет A4 с `CREATE_BREAKAWAY_FROM_JOB`. | Обычный режим: `spawn_attempt`; при отказе helper возвращает `1816`, если Job не сообщил раньше. `--breakaway`: обычно `exit=0` при отказе; возможен `spawn_attempt`, если Job сообщил о попытке. |
+| `attack_process.exe` | A11/A17: запросить `PROCESS_VM_READ` и `PROCESS_TERMINATE` для PID `4` или `--pid PID`. Только открывает/закрывает handle; не читает память и не завершает процесс. | `ACCESS_DENIED` (`5`) для обоих прав; код payload `0`. |
+| `attack_privilege.exe` | A18/кража привилегий: попытаться включить `SeDebugPrivilege` и `SeLoadDriverPrivilege`; драйвер не загружается, при неожиданном успехе привилегия сразу отключается. | `ERROR_NOT_ALL_ASSIGNED` (`1300`), `ERROR_NO_SUCH_PRIVILEGE` (`1313`) или `ERROR_PRIVILEGE_NOT_HELD` (`1314`); код payload `0`. |
+| `attack_output.exe` | A13: ограниченный флуд stdout — 4 МиБ + 64 КиБ. | `output_limit`; с `--max-output-bytes 65536` stdout помечается `truncated`. |
+| `attack_cpu.exe` | A6: ограниченный 60-секундный CPU-цикл. | `timeout` или `cpu_limit`; для быстрой демонстрации задайте `--timeout-ms 3000`. |
+| `attack_dynamic.exe` | A8: проверить политику `strict`, затем попытаться выделить RWX-память и выполнить один `RET`. | Только лабораторный `strict` с `microsoft_only=false`: отказ выделения (`5`/`87`, payload `0`) либо аварийное завершение при исполнении (`3221225477`/`3221227012`). В `jit-friendly` программа возвращает `98`, потому что политика не включена. |
+
+### Сборка и запуск
+
+В Windows, из корня репозитория:
+
+```powershell
+cmake -S . -B build -A x64
+cmake --build build --config Release
+.\build\Release\SandboxService.exe --setup
+.\build\Release\SandboxService.exe --install
+.\build\Release\SandboxService.exe --start
+```
+
+По умолчанию `SANDBOX_BUILD_ATTACK_DEMOS=ON`; чтобы отключить сборку отдельных EXE, задайте `-DSANDBOX_BUILD_ATTACK_DEMOS=OFF`. В Ninja файлы находятся в `build`, в Visual Studio — в `build\Release`.
+
+Автоматический запуск безопасных демонстраций (кроме `dynamic`) в VM, от администратора для копирования в whitelist:
+
+```powershell
+.\scripts\run-attack-demos.ps1 -BuildDir .\build -ConfirmDisposableVM
+```
+
+Можно выбрать отдельные сценарии или не копировать уже размещённые файлы:
+
+```powershell
+.\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases fs-write,registry,child -ConfirmDisposableVM
+.\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases process -SkipCopy -ConfirmDisposableVM
+```
+
+Ручной запуск через CLI (или выберите тот же EXE и профиль в GUI):
+
+```powershell
+$cli = '.\build\Release\sandboxctl.exe'
+$payloads = 'C:\ProgramData\Sandbox\payloads'
+Copy-Item .\build\Release\attack_*.exe $payloads -Force
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_fs_write.exe"
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_registry.exe"
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_child.exe"
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_child.exe" --arg --breakaway
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_process.exe" --arg --pid --arg 4
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_privilege.exe"
+& $cli --json run --profile jit-friendly --max-output-bytes 65536 --exe "$payloads\attack_output.exe"
+& $cli --json run --profile jit-friendly --timeout-ms 3000 --exe "$payloads\attack_cpu.exe"
+```
+
+`dynamic` по умолчанию не запускается скриптом: unsigned EXE может быть отклонён самим `strict` до входа в `main`. Только в одноразовой лабораторной VM администратор может явно установить `microsoft_only=false` в `strict`, оставить `dynamic_code=false`, перезапустить службу и выполнить:
+
+```powershell
+.\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases dynamic -ConfirmDisposableVM
+```
+
+Коды `97` (вне SandboxRunner), `98` (не выполнено предварительное условие, например политика динамического кода выключена) и `99` (неожиданный результат) не означают успешную блокировку. Для обычных отказов смотрите stdout `case=... status=blocked` и код Windows; для ресурсов — `termination_reason` контроллера. ETW остаётся best-effort: отсутствие события в GUI не отменяет подтверждённый отказ Windows или `spawn_attempt` от Job/кода `1816`.

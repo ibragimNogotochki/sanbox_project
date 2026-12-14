@@ -4,6 +4,7 @@ project(SandboxRunner VERSION 1.0.0 LANGUAGES CXX)
 option(SANDBOX_BUILD_TESTS "Build the SandboxRunner tests" ON)
 option(SANDBOX_ENABLE_LINUX_DEV "Build a non-isolating Linux development backend" ON)
 option(SANDBOX_BUILD_GUI "Build the native Windows graphical controller" ON)
+option(SANDBOX_BUILD_ATTACK_DEMOS "Build standalone Windows attack demonstrations (VM-only)" ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -86,6 +87,29 @@ endif()
 configure_file(profiles.json profiles.json COPYONLY)
 configure_file(config.example.json config.example.json COPYONLY)
 
+set(SANDBOX_ATTACK_DEMOS
+  attack_fs_write
+  attack_registry
+  attack_child
+  attack_process
+  attack_privilege
+  attack_output
+  attack_cpu
+  attack_dynamic
+)
+if(WIN32 AND SANDBOX_BUILD_ATTACK_DEMOS)
+  foreach(demo IN LISTS SANDBOX_ATTACK_DEMOS)
+    add_executable(${demo} tests/attacks/${demo}.cpp)
+    target_link_libraries(${demo} PRIVATE advapi32)
+    target_compile_definitions(${demo} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
+    if(MSVC)
+      target_compile_options(${demo} PRIVATE /W4 /WX /permissive-)
+    else()
+      target_compile_options(${demo} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+  endforeach()
+endif()
+
 if(SANDBOX_BUILD_TESTS)
   enable_testing()
   add_executable(sandbox_tests tests/unit.cpp)
@@ -119,6 +143,13 @@ if(SANDBOX_BUILD_TESTS)
       add_dependencies(sandbox_gui_client_test sandboxgui)
       add_test(NAME sandbox.gui.resources COMMAND sandbox_gui_resources $<TARGET_FILE:sandboxgui>)
     endif()
+  endif()
+  if(WIN32 AND SANDBOX_BUILD_ATTACK_DEMOS)
+    foreach(demo IN LISTS SANDBOX_ATTACK_DEMOS)
+      add_test(NAME sandbox.attack.${demo}.help COMMAND ${demo} --help)
+      set_tests_properties(sandbox.attack.${demo}.help PROPERTIES PASS_REGULAR_EXPRESSION "VM-only")
+      add_test(NAME sandbox.attack.${demo}.guard COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:${demo}>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/attacks/standalone_guard.cmake")
+    endforeach()
   endif()
 endif()
 
