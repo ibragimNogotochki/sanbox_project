@@ -340,6 +340,7 @@ class Trace {
         log.LoggerName = name_.data();
         log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
         log.EventRecordCallback = event_callback;
+        log.BufferCallback = buffer_callback;
         log.Context = this;
         consumer_ = OpenTraceW(&log);
         if (consumer_ == INVALID_PROCESSTRACE_HANDLE) {
@@ -483,7 +484,7 @@ class Trace {
     struct FileRequest {
         std::shared_ptr<RunTrace> state;
         DWORD pid = 0;
-        std::wstring target;
+        std::string target;
         std::chrono::steady_clock::time_point time;
     };
     void file_start(const EVENT_RECORD &record, const std::shared_ptr<RunTrace> &state) {
@@ -517,7 +518,7 @@ class Trace {
             });
             files_.erase(oldest);
         }
-        files_[irp] = {state, record.EventHeader.ProcessId, std::move(target), now};
+        files_[irp] = {state, record.EventHeader.ProcessId, security_text(utf8(target)), now};
     }
     void file_end(const EVENT_RECORD &record) {
         std::uint64_t irp = 0;
@@ -562,7 +563,7 @@ class Trace {
         event.code = status;
         event.code_kind = "ntstatus";
         event.timestamp_ms = event_time(record);
-        event.target = utf8(request.target);
+        event.target = request.target;
         event.detail = "Windows kernel file operation returned a security denial";
         append_event(request.state, event);
     }
@@ -644,6 +645,10 @@ class Trace {
         event.target = utf8(target);
         event.detail = "Windows kernel registry operation returned a security denial";
         append_event(state, event);
+    }
+    static ULONG WINAPI buffer_callback(PEVENT_TRACE_LOGFILEW) {
+        // Loss statistics are queried from EVENT_TRACE_PROPERTIES, not this callback's unused EventsLost field.
+        return TRUE;
     }
     static VOID WINAPI event_callback(PEVENT_RECORD record) {
         if (record && record->UserContext)
