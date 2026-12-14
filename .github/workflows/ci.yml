@@ -130,4 +130,14 @@ jobs:
           }
       - name: Standalone attack demonstrations (disposable hosted VM)
         shell: pwsh
-        run: ./scripts/run-attack-demos.ps1 -BuildDir ./build -ConfirmDisposableVM
+        run: |
+          try {
+            & ./scripts/run-attack-demos.ps1 -BuildDir ./build -ConfirmDisposableVM
+          } catch {
+            $message = $_.Exception.Message
+            if ($message.Length -gt 4000) { $message = $message.Substring(0, 4000) }
+            Write-Host "::error::$($message -replace '\r?\n', ' ' -replace '%', '%25')"
+            $log = 'C:\ProgramData\Sandbox\sandbox.log'
+            if (Test-Path $log) { Get-Content $log -Tail 15 }
+            exit 1
+          }

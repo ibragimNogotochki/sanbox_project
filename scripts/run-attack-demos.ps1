@@ -95,6 +95,7 @@ foreach ($name in $Cases) {
         }
         $arguments += @('--arg', '--pid', '--arg', [string]$servicePid)
     }
+    Write-Host "Running $name"
     $result = Invoke-AttackJson -Executable $cli -Arguments $arguments
     if ($null -eq $result.Result) { throw "$name returned no RunResult (CLI exit $($result.ExitCode)): $($result.Output)" }
     $reason = $result.Result.termination_reason
