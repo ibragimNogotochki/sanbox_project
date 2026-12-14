@@ -3,6 +3,7 @@ param(
     [switch]$Setup,
     [switch]$Attacks,
     [switch]$StrictOnly,
+    [switch]$RequireClientSmoke,
     [switch]$ConfirmDisposableVM
 )
 $ErrorActionPreference = 'Stop'
@@ -43,6 +44,64 @@ function Write-SecurityDiagnostic {
     param([string]$Message)
     if ($env:GITHUB_ACTIONS) { Write-Host "::notice::$Message" } else { Write-Host $Message }
 }
+function Invoke-SandboxClientProbe {
+    param([string]$Executable, [string]$Directory, [string]$Mode, [pscredential]$Credential)
+    $output = Join-Path $Directory ($Mode + '.out')
+    $errorFile = Join-Path $Directory ($Mode + '.err')
+    $process = Start-Process -FilePath $Executable -ArgumentList $Mode -WorkingDirectory $Directory -Credential $Credential -WindowStyle Hidden -RedirectStandardOutput $output -RedirectStandardError $errorFile -PassThru -Wait
+    $details = @()
+    if (Test-Path $output) { $details += Get-Content $output -Raw }
+    if (Test-Path $errorFile) { $details += Get-Content $errorFile -Raw }
+    $text = ($details -join [Environment]::NewLine).Trim()
+    if ($process.ExitCode -ne 0) { throw "Standard-user $Mode probe failed (exit $($process.ExitCode)): $text" }
+    if ($text) { Write-Host $text }
+}
+function Test-SandboxStandardUser {
+    param([string]$BuildDirectory, [bool]$Required)
+    $probe = Join-Path $BuildDirectory 'sandbox_gui_client_test.exe'
+    $gui = Join-Path $BuildDirectory 'sandboxgui.exe'
+    $dll = Join-Path $BuildDirectory 'sandbox.dll'
+    if (-not (Test-Path $probe)) {
+        $probe = Join-Path $BuildDirectory 'Release\sandbox_gui_client_test.exe'
+        $gui = Join-Path $BuildDirectory 'Release\sandboxgui.exe'
+        $dll = Join-Path $BuildDirectory 'Release\sandbox.dll'
+    }
+    if (-not (Test-Path $probe) -or -not (Test-Path $gui) -or -not (Test-Path $dll)) {
+        if ($Required) { throw 'Standard-user GUI smoke requires sandbox_gui_client_test.exe, sandboxgui.exe and sandbox.dll (build with SANDBOX_BUILD_GUI=ON).' }
+        Write-Host 'Standard-user GUI smoke skipped: GUI targets were not built.'
+        return
+    }
+    $name = 'sbxg' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+    $qualified = "${env:COMPUTERNAME}\$name"
+    $password = [guid]::NewGuid().ToString('N') + 'Aa!7'
+    $secure = ConvertTo-SecureString $password -AsPlainText -Force
+    $credential = [pscredential]::new($qualified, $secure)
+    $directory = Join-Path $env:ProgramData ('SandboxGuiSmoke-' + [guid]::NewGuid().ToString('N'))
+    $created = $false
+    $user = $null
+    try {
+        $user = New-LocalUser -Name $name -Password $secure -Description 'Disposable SandboxRunner GUI smoke account' -PasswordNeverExpires
+        $created = $true
+        New-Item -ItemType Directory -Path $directory -Force | Out-Null
+        $acl = Get-Acl -LiteralPath $directory
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($qualified, [System.Security.AccessControl.FileSystemRights]::Modify,
+            [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit', [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow)
+        $acl.AddAccessRule($rule)
+        Set-Acl -LiteralPath $directory -AclObject $acl
+        foreach ($file in @($probe, $gui, $dll)) { Copy-Item $file $directory -Force }
+        $testProbe = Join-Path $directory 'sandbox_gui_client_test.exe'
+        Invoke-SandboxClientProbe -Executable $testProbe -Directory $directory -Mode '--denied' -Credential $credential
+        Add-LocalGroupMember -Group 'SandboxRunnerClients' -Member $user
+        Invoke-SandboxClientProbe -Executable $testProbe -Directory $directory -Mode '--authorized' -Credential $credential
+    } finally {
+        if ($created) {
+            Remove-LocalGroupMember -Group 'SandboxRunnerClients' -Member $user -ErrorAction SilentlyContinue
+            Remove-LocalUser -Name $name -ErrorAction SilentlyContinue
+        }
+        if (Test-Path $directory) { Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
 
 $root = 'C:\ProgramData\Sandbox'
 $payloadRoot = Join-Path $root 'payloads'
@@ -78,6 +137,7 @@ if ($strict.ExitCode -ne 42 -or $null -eq $strict.Result -or $strict.Result.exit
     throw "strict cmd.exe exit 42 failed (CLI exit $($strict.ExitCode)): $($strict.Output)"
 }
 if ($StrictOnly) { Write-Host 'Windows strict smoke check completed.'; return }
+Test-SandboxStandardUser -BuildDirectory $BuildDir -Required $RequireClientSmoke
 $payload = Join-Path $BuildDir 'sandbox_payload.exe'
 if (-not (Test-Path $payload)) { $payload = Join-Path $BuildDir 'Release\sandbox_payload.exe' }
 if (-not (Test-Path $payload)) { throw 'sandbox_payload.exe not found' }

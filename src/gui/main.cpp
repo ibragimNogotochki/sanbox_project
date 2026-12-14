@@ -10,6 +10,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 
+#include "controls.hpp"
 #include "model.hpp"
 
 #include <algorithm>
@@ -30,61 +31,6 @@ using namespace sandbox::gui;
 constexpr UINT event_message = WM_APP + 42;
 constexpr int max_preview = 256 * 1024;
 constexpr wchar_t window_class[] = L"SandboxRunner.Gui";
-
-enum ControlId : int {
-    IdTitle = 100,
-    IdSubtitle,
-    IdServiceStatus,
-    IdServiceButton,
-    IdBanner,
-    IdRunGroup,
-    IdExeLabel,
-    IdExe,
-    IdBrowse,
-    IdArgsLabel,
-    IdArgs,
-    IdProfileLabel,
-    IdProfile,
-    IdProfileHint,
-    IdLimitsLabel,
-    IdTimeoutLabel,
-    IdTimeout,
-    IdCpuLabel,
-    IdCpu,
-    IdMemoryLabel,
-    IdMemory,
-    IdJobLabel,
-    IdJob,
-    IdRateLabel,
-    IdRate,
-    IdOutputLabel,
-    IdOutput,
-    IdStdinLabel,
-    IdStdin,
-    IdRun,
-    IdCancel,
-    IdResultGroup,
-    IdResultStatus,
-    IdRunId,
-    IdMetrics,
-    IdStdoutLabel,
-    IdStdout,
-    IdStderrLabel,
-    IdStderr,
-    IdSecurityLabel,
-    IdSecurity,
-    IdWarningsLabel,
-    IdWarnings,
-    IdCopy,
-    IdExport,
-    IdClear,
-    IdHistoryGroup,
-    IdHistory,
-    IdRefresh,
-    IdInspect,
-    IdClean,
-    IdStatusbar
-};
 
 enum class ServiceState { Checking, Online, Offline };
 enum class EventType { Service, Run, Cancel, History, Inspect, Clean };

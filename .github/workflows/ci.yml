@@ -114,7 +114,7 @@ jobs:
         shell: pwsh
         run: |
           try {
-            & ./scripts/windows-smoke.ps1 -BuildDir ./build -Setup -ConfirmDisposableVM
+            & ./scripts/windows-smoke.ps1 -BuildDir ./build -Setup -RequireClientSmoke -ConfirmDisposableVM
           } catch {
             $PSNativeCommandUseErrorActionPreference = $false
             $log = 'C:\ProgramData\Sandbox\sandbox.log'

@@ -139,14 +139,25 @@ std::string read_message(HANDLE handle, DWORD timeout, std::uint32_t max_length 
         throw Error("frame CRC mismatch");
     return payload;
 }
-std::wstring pipe_acl() {
+std::wstring pipe_acl(const RunnerConfig &config) {
     std::wstring acl = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)";
     try {
-        auto sid = account_sid("SandboxRunnerClients");
-        acl += L"(A;;0x100003;;;" + wide_from_utf8(sid) + L")";
-    } catch (const std::exception &) {
+        auto sid = client_group_sid();
+        // Read/write data and attributes, READ_CONTROL and SYNCHRONIZE; never grant FILE_CREATE_PIPE_INSTANCE (0x4).
+        acl += L"(A;;0x120183;;;" + wide_from_utf8(sid) + L")";
+    } catch (const std::exception &e) {
+        emit_log(config.log_file, std::string("SERVICE ERROR: SandboxRunnerClients group unavailable: ") + e.what() +
+                                      "; pipe access is limited to SYSTEM/Administrators; run --setup and restart the service");
     }
     return acl;
+}
+std::string pipe_access_error(const std::string &operation, DWORD code) {
+    auto message = process_error(operation, code);
+    if (code == ERROR_ACCESS_DENIED)
+        message += "; access requires SYSTEM, Administrators, or membership in the local SandboxRunnerClients group; "
+                   "sign out and back in after group changes; restart SandboxRunner if the group was created after "
+                   "service startup";
+    return message;
 }
 std::string current_executable_impl() {
     std::wstring path(32768, L'\0');
@@ -166,20 +177,34 @@ std::string pipe_exchange(const std::string &pipe_name, const std::string &reque
     auto name = wide_from_utf8(pipe_name);
     auto start = Clock::now();
     auto availability = std::min<std::uint32_t>(timeout_ms, 5000);
+    auto elapsed_ms = [&]() {
+        return static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
+    };
+    Handle pipe;
     while (true) {
-        if (WaitNamedPipeW(name.c_str(), std::min<DWORD>(availability, 1000)))
-            break;
-        auto code = GetLastError();
-        if (code != ERROR_FILE_NOT_FOUND && code != ERROR_SEM_TIMEOUT)
-            throw Error(process_error("WaitNamedPipe", code));
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+        auto elapsed = elapsed_ms();
         if (elapsed >= availability)
             throw Error("SandboxRunner service is not available (start it with SandboxService.exe --start)");
+        if (WaitNamedPipeW(name.c_str(), std::min<DWORD>(availability - elapsed, 1000))) {
+            pipe.reset(CreateFileW(name.c_str(), FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, 0, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
+            if (pipe.get() != INVALID_HANDLE_VALUE)
+                break;
+            auto code = GetLastError();
+            if (code != ERROR_PIPE_BUSY && code != ERROR_FILE_NOT_FOUND && code != ERROR_PIPE_NOT_CONNECTED &&
+                code != ERROR_NO_DATA)
+                throw Error(pipe_access_error("open SandboxRunner pipe", code));
+        } else {
+            auto code = GetLastError();
+            if (code != ERROR_FILE_NOT_FOUND && code != ERROR_SEM_TIMEOUT && code != ERROR_PIPE_BUSY &&
+                code != ERROR_PIPE_NOT_CONNECTED && code != ERROR_NO_DATA)
+                throw Error(pipe_access_error("WaitNamedPipe", code));
+        }
+        // Another client can take the available instance between WaitNamedPipe and CreateFile. Retry only before
+        // connecting: once a request has been sent it must never be retried, because it could already be running.
+        if (elapsed_ms() < availability)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    Handle pipe(CreateFileW(name.c_str(), FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE, 0, nullptr, OPEN_EXISTING,
-                            FILE_FLAG_OVERLAPPED, nullptr));
-    if (pipe.get() == INVALID_HANDLE_VALUE)
-        win_check(false, "open SandboxRunner pipe");
     write_exact(pipe.get(), encode_frame(request), timeout_ms);
     return read_message(pipe.get(), timeout_ms);
 }
@@ -191,7 +216,7 @@ void serve_pipe(const RunnerConfig &config, std::atomic<bool> &stopping) {
     workers.reserve(33);
     std::atomic<unsigned> active{0};
     auto name = wide_from_utf8(default_pipe_name());
-    auto sddl = pipe_acl();
+    auto sddl = pipe_acl(config);
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr))
         win_check(false, "pipe ACL");

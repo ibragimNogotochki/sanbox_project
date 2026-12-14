@@ -13,7 +13,7 @@
 
 Клиент полу-доверенный. Он не передаёт токен, SID, whitelist, рабочий каталог или environment. Служба валидирует JSON, whitelist профилей, числовые диапазоны, длину команды/аргументов/stdin, UUID и путь. `CreateProcessAsUserW` вызывается с явным `lpApplicationName`; `system()`/`cmd /c` не используются контроллером. `cmd.exe` может быть явно запрошен клиентом как payload.
 
-Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CLIENTS`, DACL SYSTEM/Administrators и опциональная локальная группа `SandboxRunnerClients` (только чтение/запись, без FILE_CREATE_PIPE_INSTANCE). Протокол: `SBX1` (4 байта), длина payload big-endian (4), CRC32 (4), JSON payload (до 16 МиБ). JSON отклоняет неизвестные поля, дубликаты ключей, отрицательные/дробные лимиты, некорректный UTF-8 и глубину >32. CRC не является аутентификацией; её роль — обнаружение повреждения, авторизация выполняется DACL.
+Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CLIENTS`, DACL SYSTEM/Administrators и локальная группа `SandboxRunnerClients` (чтение/запись данных и атрибутов, READ_CONTROL/SYNCHRONIZE, без FILE_CREATE_PIPE_INSTANCE). SID группы разрешается с явным именем локального компьютера; если группа отсутствует при старте, служба пишет ошибку и остаётся доступной только SYSTEM/администраторам. Протокол: `SBX1` (4 байта), длина payload big-endian (4), CRC32 (4), JSON payload (до 16 МиБ). JSON отклоняет неизвестные поля, дубликаты ключей, отрицательные/дробные лимиты, некорректный UTF-8 и глубину >32. CRC не является аутентификацией; её роль — обнаружение повреждения, авторизация выполняется DACL.
 
 ## Порядок Windows-запуска
 

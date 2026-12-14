@@ -64,6 +64,20 @@ ctest --test-dir build-vs -C Release --output-on-failure
 3. `sandboxgui.exe` и `sandbox.dll` должны находиться рядом. GUI не использует Linux/local backend.
 4. Если окно запускается, но кнопка «Запустить» недоступна, проверьте статус службы; GUI не запускает payload напрямую.
 
+## GUI показывает «онлайн», но не запускает программу
+
+1. В том же сеансе обычного пользователя выполните:
+
+   ```powershell
+   whoami /groups | Select-String 'SandboxRunnerClients'
+   .\build\Release\sandboxctl.exe --json ping
+   .\build\Release\sandboxctl.exe --json run --profile strict --exe cmd.exe --arg /c --arg exit --arg 42
+   ```
+
+   Для последней команды ожидаются `"termination_reason":"exit"`, `"exit_code":42` и `$LASTEXITCODE = 42`. Если CLI работает, а GUI нет, сравните поле EXE, аргументы и профиль; пришлите текст из «Предупреждения / ошибки» и `Run ID`. Если не работает и CLI, пришлите полный JSON (особенно `error`) и, если доступны, последние строки `C:\ProgramData\Sandbox\sandbox.log`.
+2. `5 Access is denied` при подключении означает, что токен клиента не имеет доступа к pipe. Проверьте членство и повторный вход в Windows; если группа была создана после старта службы, перезапустите `SandboxRunner`. В логе службы `SandboxRunnerClients group unavailable` означает, что SID группы не удалось разрешить при старте; выполните `--setup` от администратора и перезапустите службу. Не открывайте pipe всем пользователям.
+3. `executable does not exist or is outside allowed roots` — ошибка whitelist, не прав GUI. По умолчанию разрешены только `C:\ProgramData\Sandbox\payloads` и `C:\Windows\System32`. Для собственного EXE администратор должен поместить его в `payloads` (каталог защищён от записи обычными пользователями); выберите `jit-friendly` для unsigned EXE. Статус «онлайн» подтверждает ping, профили и историю, но не выбранный путь или политику запуска.
+
 ## `sandboxctl ping` не отвечает
 
 1. Запустите `SandboxService.exe --start` от администратора.

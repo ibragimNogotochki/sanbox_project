@@ -89,7 +89,12 @@ FormResult build_request(const Form &form) {
         auto command = trim(form.executable);
         if (command.empty())
             throw Error("Укажите исполняемый файл (.exe)");
-        if (command.find('\0') != std::string::npos || command.size() > 32767)
+        if (command.size() >= 2 && command.front() == '"' && command.back() == '"') {
+            command = command.substr(1, command.size() - 2);
+            if (command.empty() || command.front() == ' ' || command.back() == ' ')
+                throw Error("Некорректный путь к исполняемому файлу");
+        }
+        if (command.find('\0') != std::string::npos || command.find('"') != std::string::npos || command.size() > 32767)
             throw Error("Некорректный путь к исполняемому файлу");
         if (command.size() < 4)
             throw Error("Укажите файл с расширением .exe");
@@ -218,8 +223,16 @@ std::string stream_display(const StreamResult &stream, std::size_t limit) {
 
 std::string warnings_text(const RunResult &result) {
     std::string text;
-    if (!result.error.empty())
+    if (!result.error.empty()) {
         text = "Ошибка: " + result.error;
+        if (result.error.find("executable does not exist or is outside allowed roots") != std::string::npos)
+            text += "\nПроверьте путь EXE: по умолчанию разрешены только C:\\ProgramData\\Sandbox\\payloads и "
+                    "C:\\Windows\\System32. Собственный EXE должен поместить в payloads администратор.";
+        else if (result.error.find("SandboxRunnerClients") != std::string::npos &&
+                 result.error.find("access requires") != std::string::npos)
+            text += "\nПроверьте членство в локальной группе SandboxRunnerClients и заново войдите в Windows; если группа "
+                    "создана после старта службы, перезапустите SandboxRunner.";
+    }
     for (const auto &warning : result.warnings) {
         if (!text.empty())
             text += "\n";

@@ -178,6 +178,22 @@ void create_data_dirs(const std::string &sid) {
 }
 } // namespace
 
+std::string client_group_sid() {
+    auto qualified = computer_name() + L"\\" + wide_from_utf8(group_name());
+    DWORD size = 0, domain_size = 0;
+    SID_NAME_USE use{};
+    LookupAccountNameW(nullptr, qualified.c_str(), nullptr, &size, nullptr, &domain_size, &use);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        win_check(false, "LookupAccountName SandboxRunnerClients");
+    std::vector<unsigned char> sid(size);
+    std::wstring domain(domain_size, L'\0');
+    if (!LookupAccountNameW(nullptr, qualified.c_str(), sid.data(), &size, domain.data(), &domain_size, &use))
+        win_check(false, "LookupAccountName SandboxRunnerClients");
+    if (use != SidTypeAlias && use != SidTypeGroup && use != SidTypeWellKnownGroup)
+        throw Error("SandboxRunnerClients is not a local group");
+    return sid_string(sid.data());
+}
+
 WindowsIdentity ensure_identity(const std::string &name, bool create) {
     if (create)
         provision_identity(name);

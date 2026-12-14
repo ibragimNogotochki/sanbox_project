@@ -94,6 +94,7 @@ void enable_privilege(const wchar_t *name);
 std::string sid_string(PSID sid);
 std::vector<unsigned char> sid_bytes(const std::string &sid);
 std::string account_sid(const std::string &name);
+std::string client_group_sid();
 void secure_named_object(const std::wstring &path, const std::wstring &sddl, bool file = false);
 std::wstring security_descriptor(const std::string &sid, bool pipe, bool directory, bool traverse_only = false);
 std::wstring security_descriptor_admin();

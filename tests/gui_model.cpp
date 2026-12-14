@@ -31,6 +31,14 @@ int main() {
     require(built.request.process_memory == 128ULL * 1024 * 1024 && built.request.max_output_bytes == 64ULL * 1024,
             "GUI unit conversion");
     require(is_valid_run_id(built.request.run_id), "GUI assigns UUID for cancellation");
+    form.executable = "  \"C:\\ProgramData\\Sandbox\\payloads\\app name.exe\"  ";
+    built = build_request(form);
+    require(built.ok && built.request.command == "C:\\ProgramData\\Sandbox\\payloads\\app name.exe",
+            "GUI accepts a quoted executable path without passing quotes to the service");
+    form.executable = "\"cmd.exe";
+    require(!build_request(form).ok, "GUI rejects an unmatched quote in the executable path");
+    form.executable = "\"\"";
+    require(!build_request(form).ok, "GUI rejects an empty quoted executable path");
     form.executable.clear();
     require(!build_request(form).ok, "GUI rejects empty executable");
     form.executable = "cmd.bat";
@@ -67,6 +75,14 @@ int main() {
     result.profile = "strict";
     require(security_text(result).find("не зафиксировано") != std::string::npos && security_summary(result) == "—",
             "GUI empty security state");
+    result.error = "executable does not exist or is outside allowed roots";
+    require(warnings_text(result).find("payloads") != std::string::npos &&
+                warnings_text(result).find("администратор") != std::string::npos,
+            "GUI explains whitelist errors without changing the service policy");
+    result.error = "open SandboxRunner pipe: 5; access requires SYSTEM, Administrators, or membership in the local SandboxRunnerClients group";
+    require(warnings_text(result).find("заново войдите") != std::string::npos,
+            "GUI explains group access errors");
+    result.error.clear();
     SecurityEvent event;
     event.type = SecurityEventType::SpawnAttempt;
     event.action = "active_process_limit";
