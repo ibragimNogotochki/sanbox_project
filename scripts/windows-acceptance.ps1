@@ -123,5 +123,9 @@ try {
     if (Test-Path $serviceLog) { Copy-Item $serviceLog (Join-Path $ArtifactsDir 'sandbox.log') -Force -ErrorAction SilentlyContinue }
     Write-Report
 }
-if ($script:failed) { throw "Windows acceptance failed; see $reportPath" }
+if ($script:failed) {
+    $failures = @($report.stages | Where-Object { $_.status -eq 'failed' } | ForEach-Object { "$($_.name): $($_.error)" })
+    $details = if ($failures.Count) { ' ' + ($failures -join ' | ') } else { '' }
+    throw "Windows acceptance failed; see $reportPath.$details"
+}
 Write-Host "Windows acceptance passed; report: $reportPath"
