@@ -312,7 +312,7 @@ void prepare_run_directory(const std::filesystem::path &root, const std::string 
                                  L")(A;;0x1200a9;;;" + wide_from_utf8(execution_group_sid(identity)) + L")";
         }
         auto root_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" + wide_from_utf8(package) +
-                               L")" + identity_traversal + L"S:(ML;OICI;NW;;;LW)";
+                               L")(A;;0x1000a0;;;S-1-15-2-1)" + identity_traversal + L"S:(ML;OICI;NW;;;LW)";
         secure_named_object(wide, root_descriptor);
         for (const auto *sub : {L"work", L"tmp", L"profile", L"out"}) {
             auto dir = root / sub;
@@ -321,8 +321,8 @@ void prepare_run_directory(const std::filesystem::path &root, const std::string 
                 throw Error("cannot create run subdirectory: " + ec.message());
             if (std::wstring(sub) == L"work") {
                 auto work_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x12017f;;;" + wide_from_utf8(package) +
-                                       L")" + identity_traversal + L"(A;OICIIO;0x1301bf;;;" + wide_from_utf8(package) +
-                                       L")S:(ML;OICI;NW;;;LW)";
+                                       L")(A;;0x1200a9;;;S-1-15-2-1)" + identity_traversal + L"(A;OICIIO;0x1301bf;;;" +
+                                       wide_from_utf8(package) + L")S:(ML;OICI;NW;;;LW)";
                 secure_named_object(dir.wstring(), work_descriptor);
             } else if (std::wstring(sub) == L"out")
                 secure_named_object(dir.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)S:(ML;OICI;NW;;;LW)");
@@ -378,8 +378,12 @@ std::string copy_payload(const std::string &executable, const std::filesystem::p
         image_descriptor += L"(A;;0x1200a9;;;" + wide_from_utf8(sid) + L")";
     if (!group.empty())
         image_descriptor += L"(A;;0x1200a9;;;" + wide_from_utf8(group) + L")";
-    if (!package.empty())
+    if (!package.empty()) {
         image_descriptor += L"(A;;0x1200a9;;;" + wide_from_utf8(package) + L")";
+        // Windows applies an AppContainer-aware DACL rule when a package ACE exists. The generic
+        // package ACE must also exist so a restricted launch token can open the image.
+        image_descriptor += L"(A;;0x1200a9;;;S-1-15-2-1)";
+    }
     image_descriptor += L"S:(ML;;NW;;;ME)";
     auto destination = work / source.filename();
     std::error_code ec;

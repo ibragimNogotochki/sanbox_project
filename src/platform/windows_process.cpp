@@ -214,7 +214,8 @@ std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::st
                 parent_status = "; ancestor=" + path_string(parent) + " [" + status + "; identity_mask=" +
                                 principal_mask(parent.wstring(), identity) + "; group_mask=" +
                                 principal_mask(parent.wstring(), group) + "; package_mask=" +
-                                principal_mask(parent.wstring(), package) + "; label=" + object_label(parent.wstring()) + "]";
+                                principal_mask(parent.wstring(), package) + "; all_mask=" +
+                                principal_mask(parent.wstring(), "S-1-15-2-1") + "; label=" + object_label(parent.wstring()) + "]";
                 break;
             }
             parent = parent.parent_path();
@@ -232,7 +233,8 @@ std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::st
            token_path_access(token, image, FILE_READ_DATA | FILE_EXECUTE, false) + "]; work=" + utf8_from_wide(work) +
            " [traverse=" + traverse + "; list=" + list + "; attributes=" + attributes + "; logon=" + logon_status + "; identity_mask=" +
            principal_mask(work, identity) + "; group_mask=" + principal_mask(work, group) + "; package_mask=" +
-           principal_mask(work, package) + "; label=" + object_label(work) + "]" + parent_status +
+           principal_mask(work, package) + "; all_mask=" + principal_mask(work, "S-1-15-2-1") + "; label=" +
+           object_label(work) + "]" + parent_status +
            "; token=[" + token_summary(token, identity, group, package) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
@@ -509,10 +511,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     RunState state(context.config, context.run_id, result);
     NetworkPolicy network(context.run_id, state.package_sid(), result);
     context.log("NETWORK run=" + context.run_id + " filters=8 package=" + state.package_sid());
-    std::string restriction_warning;
-    auto token = restricted_token(context.config, state.logon(), state.package_sid(), restriction_warning);
-    if (!restriction_warning.empty())
-        warn(result, restriction_warning);
+    auto token = restricted_token(context.config, state.logon());
     enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
     enable_privilege(SE_INCREASE_QUOTA_NAME);
     auto identity = account_sid(context.config.identity);

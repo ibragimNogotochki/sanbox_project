@@ -283,8 +283,7 @@ Handle identity_logon(const std::string &name) {
         win_check(false, "LogonUser (batch)");
     return logon;
 }
-Handle restricted_token(const RunnerConfig &config, HANDLE logon, const std::string &package,
-                        std::string &warning) {
+Handle restricted_token(const RunnerConfig &config, HANDLE logon) {
     Handle primary;
     std::string identity_sid;
     std::string group_sid;
@@ -314,8 +313,9 @@ Handle restricted_token(const RunnerConfig &config, HANDLE logon, const std::str
             win_check(false, "DuplicateTokenEx");
         primary.reset(duplicated);
     }
-    std::vector<std::string> values{identity_sid, group_sid, package, "S-1-15-2-1", "S-1-1-0", "S-1-5-11",
-                                     "S-1-5-32-545"};
+    // AppContainer package and ALL APPLICATION PACKAGES SIDs are rejected by CreateRestrictedToken
+    // (ERROR_INVALID_PARAMETER). The process attribute adds the package to the AppContainer token instead.
+    std::vector<std::string> values{identity_sid, group_sid, "S-1-1-0", "S-1-5-11", "S-1-5-32-545"};
     std::vector<LUID_AND_ATTRIBUTES> privileges;
     for (const auto *name : {L"SeDebugPrivilege", L"SeRestorePrivilege", L"SeBackupPrivilege", L"SeLoadDriverPrivilege",
                              L"SeTcbPrivilege", L"SeSecurityPrivilege", L"SeTakeOwnershipPrivilege"}) {
@@ -323,40 +323,23 @@ Handle restricted_token(const RunnerConfig &config, HANDLE logon, const std::str
         if (LookupPrivilegeValueW(nullptr, name, &luid))
             privileges.push_back({luid, 0});
     }
-    HANDLE restricted = nullptr;
-    DWORD last = ERROR_SUCCESS;
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        if (attempt == 1)
-            values.erase(std::remove(values.begin(), values.end(), "S-1-15-2-1"), values.end());
-        if (attempt == 2)
-            values.erase(std::remove(values.begin(), values.end(), package), values.end());
-        if (attempt == 3)
-            values.erase(std::remove(values.begin(), values.end(), group_sid), values.end());
-        std::vector<std::vector<unsigned char>> restricted_sids;
-        restricted_sids.reserve(values.size());
-        std::vector<SID_AND_ATTRIBUTES> restricting;
-        std::set<std::string> seen;
-        for (const auto &value : values) {
-            if (value.empty() || !seen.insert(value).second)
-                continue;
-            restricted_sids.push_back(sid_bytes(value));
-            SID_AND_ATTRIBUTES entry{};
-            entry.Sid = restricted_sids.back().data();
-            restricting.push_back(entry);
-        }
-        if (CreateRestrictedToken(primary.get(), DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 0, nullptr,
-                                   static_cast<DWORD>(privileges.size()), privileges.empty() ? nullptr : privileges.data(),
-                                   static_cast<DWORD>(restricting.size()), restricting.data(), &restricted)) {
-            if (attempt)
-                warning = "CreateRestrictedToken rejected optional restricting SIDs (87); fallback=" + std::to_string(attempt);
-            break;
-        }
-        last = GetLastError();
-        if (last != ERROR_INVALID_PARAMETER)
-            break;
+    std::vector<std::vector<unsigned char>> restricted_sids;
+    restricted_sids.reserve(values.size());
+    std::vector<SID_AND_ATTRIBUTES> restricting;
+    std::set<std::string> seen;
+    for (const auto &value : values) {
+        if (value.empty() || !seen.insert(value).second)
+            continue;
+        restricted_sids.push_back(sid_bytes(value));
+        SID_AND_ATTRIBUTES entry{};
+        entry.Sid = restricted_sids.back().data();
+        restricting.push_back(entry);
     }
-    if (!restricted)
-        throw Error(process_error("CreateRestrictedToken", last ? last : ERROR_GEN_FAILURE));
+    HANDLE restricted = nullptr;
+    if (!CreateRestrictedToken(primary.get(), DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 0, nullptr,
+                               static_cast<DWORD>(privileges.size()), privileges.empty() ? nullptr : privileges.data(),
+                               static_cast<DWORD>(restricting.size()), restricting.data(), &restricted))
+        win_check(false, "CreateRestrictedToken");
     Handle token(restricted);
     auto low = sid_bytes("S-1-16-4096");
     std::vector<unsigned char> label_buffer(sizeof(TOKEN_MANDATORY_LABEL) + low.size());

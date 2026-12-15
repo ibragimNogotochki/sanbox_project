@@ -20,7 +20,7 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 1. Валидация запроса, профиля и канонического пути; пользовательский EXE копируется в per-run `work`.
 2. `runs/<UUID>/{work,tmp,profile,out}`, защищённый DACL, Low SACL; родитель `runs` и предки образа доступны sandbox-пользователю только для traverse, а `runs` — также All Application Packages. State-файлы доступны только текущему package SID.
 3. `LogonUserW(LOGON32_LOGON_BATCH)` для отдельной учётки, `LoadUserProfileW`, impersonation и `CreateAppContainerProfile(SandboxRunner-<UUID>)`; SID выводится и проверяется.
-4. `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE|LUA_TOKEN)` с restricting SID sandbox-пользователя, его отдельной локальной группы `SandboxRunnerIdentity-<identity>`, текущего package, All Application Packages, Everyone, Authenticated Users и Users; опасные привилегии удаляются явно. WFP устанавливает 8 динамических block-фильтров по package SID до создания процесса.
+4. `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE|LUA_TOKEN)` с restricting SID sandbox-пользователя, его отдельной локальной группы `SandboxRunnerIdentity-<identity>`, Everyone, Authenticated Users и Users; опасные привилегии удаляются явно. Windows не принимает package/All Application Packages SID в `CreateRestrictedToken`; package добавляется в токен процесса через `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`. WFP устанавливает 8 динамических block-фильтров по package SID до создания процесса.
 5. `SetTokenInformation(TokenIntegrityLevel=Low)` + `GetTokenInformation` sanity check.
 6. Безымянный Job Object: active=1, process/job commit, process user time, priority, kill-on-close, CPU hard cap, UI restrictions, 90% memory notification.
 7. IO completion port, ассоциация с Job Object.
