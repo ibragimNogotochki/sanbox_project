@@ -172,10 +172,10 @@ std::string marker_value(int argc, char **argv) {
 void write_text(const std::filesystem::path &path, const std::string &value) {
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file)
-        throw std::runtime_error("cannot write " + narrow(path.wstring()));
+        throw std::runtime_error("cannot write " + narrow(path.wstring()) + " (Win32 " + std::to_string(GetLastError()) + ")");
     file << value;
     if (!file)
-        throw std::runtime_error("write failed " + narrow(path.wstring()));
+        throw std::runtime_error("write failed " + narrow(path.wstring()) + " (Win32 " + std::to_string(GetLastError()) + ")");
 }
 std::string read_text(const std::filesystem::path &path) {
     std::ifstream file(path, std::ios::binary);

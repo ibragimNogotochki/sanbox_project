@@ -322,16 +322,19 @@ void prepare_run_directory(const std::filesystem::path &root, const std::string 
     if (ec)
         throw Error("cannot create run directory: " + ec.message());
     auto package = run_package_sid(path_string(root.filename()));
-    std::wstring identity_traversal;
+    std::wstring identity_traversal, identity_state;
     try {
         grant_package_ancestors(root.parent_path());
         if (separate_identity) {
             grant_run_traversal(path_from_utf8(service_data_root()), identity);
             grant_run_traversal(root.parent_path(), identity);
-            // CreateProcessAsUser opens the directory and image as the base token. RX is read-only;
-            // package-specific ACLs still govern run state and prevent cross-run access.
-            identity_traversal = L"(A;;0x1200a9;;;" + wide_from_utf8(account_sid(identity)) +
-                                 L")(A;;0x1200a9;;;" + wide_from_utf8(execution_group_sid(identity)) + L")";
+            auto account = wide_from_utf8(account_sid(identity));
+            auto group = wide_from_utf8(execution_group_sid(identity));
+            // CreateProcessAsUser opens the directory and image as the base token. Its restricting
+            // SIDs also need a matching grant for writable state; package-specific ACEs still
+            // prevent an AppContainer from accessing another run's state.
+            identity_traversal = L"(A;;0x1200a9;;;" + account + L")(A;;0x1200a9;;;" + group + L")";
+            identity_state = L"(A;OICI;0x1301bf;;;" + account + L")(A;OICI;0x1301bf;;;" + group + L")";
         }
         auto root_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" + wide_from_utf8(package) +
                                L")(A;;0x1000a0;;;S-1-15-2-1)" + identity_traversal + L"S:(ML;OICI;NW;;;LW)";
@@ -342,14 +345,17 @@ void prepare_run_directory(const std::filesystem::path &root, const std::string 
             if (ec)
                 throw Error("cannot create run subdirectory: " + ec.message());
             if (std::wstring(sub) == L"work") {
-                auto work_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x12017f;;;" + wide_from_utf8(package) +
-                                       L")(A;;0x1200a9;;;S-1-15-2-1)" + identity_traversal + L"(A;OICIIO;0x1301bf;;;" +
-                                       wide_from_utf8(package) + L")S:(ML;OICI;NW;;;LW)";
+                auto work_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1201ff;;;" + wide_from_utf8(package) +
+                                       L")(A;;0x1200a9;;;S-1-15-2-1)" + identity_traversal + identity_state +
+                                       L"(A;OICIIO;0x1301bf;;;" + wide_from_utf8(package) + L")S:(ML;OICI;NW;;;LW)";
                 secure_named_object(dir.wstring(), work_descriptor);
             } else if (std::wstring(sub) == L"out")
                 secure_named_object(dir.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)S:(ML;OICI;NW;;;LW)");
-            else
-                secure_named_object(dir.wstring(), security_descriptor("", false, true, false, package));
+            else {
+                auto state_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;" +
+                                        wide_from_utf8(package) + L")" + identity_state + L"S:(ML;OICI;NW;;;LW)";
+                secure_named_object(dir.wstring(), state_descriptor);
+            }
         }
     } catch (...) {
         std::error_code ignored;
