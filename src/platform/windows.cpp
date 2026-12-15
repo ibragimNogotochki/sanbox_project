@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -167,6 +169,81 @@ std::string current_executable_impl() {
     path.resize(n);
     return utf8_from_wide(path);
 }
+class PipeWorkers {
+  public:
+    PipeWorkers(ISandboxRunner &runner, const RunnerConfig &config) : runner_(runner), config_(config) {
+        workers_.reserve(capacity_);
+    }
+    ~PipeWorkers() { shutdown(); }
+    bool full() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return busy_ >= capacity_;
+    }
+    void dispatch(HANDLE pipe) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (busy_ >= capacity_)
+            throw Error("named pipe worker pool is full");
+        if (busy_ >= workers_.size() && workers_.size() < capacity_)
+            workers_.emplace_back([this] { work(); });
+        pending_.push_back(pipe);
+        ++busy_;
+        condition_.notify_one();
+    }
+    void shutdown() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+            condition_.notify_all();
+        }
+        for (auto &worker : workers_)
+            if (worker.joinable())
+                worker.join();
+    }
+
+  private:
+    void work() {
+        while (true) {
+            HANDLE handle = nullptr;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                condition_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
+                if (pending_.empty())
+                    return;
+                handle = pending_.front();
+                pending_.pop_front();
+            }
+            Handle owned(handle);
+            try {
+                auto request = read_message(handle, 10000, 4U * 1024U * 1024U);
+                auto response = handle_request(runner_, request);
+                write_exact(handle, encode_frame(response), 10000);
+                // DisconnectNamedPipe discards unread data. Wait for the client to consume the response first.
+                if (!FlushFileBuffers(handle)) {
+                    auto code = GetLastError();
+                    if (code != ERROR_BROKEN_PIPE && code != ERROR_NO_DATA && code != ERROR_PIPE_NOT_CONNECTED)
+                        win_check(false, "FlushFileBuffers pipe");
+                }
+            } catch (const std::exception &e) {
+                emit_log(config_.log_file, std::string("PIPE ERROR: ") + e.what());
+            }
+            DisconnectNamedPipe(handle);
+            owned.reset();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                --busy_;
+            }
+        }
+    }
+    static constexpr std::size_t capacity_ = 32;
+    ISandboxRunner &runner_;
+    const RunnerConfig &config_;
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    std::deque<HANDLE> pending_;
+    std::vector<std::thread> workers_;
+    std::size_t busy_ = 0;
+    bool stopping_ = false;
+};
 } // namespace
 
 std::string current_executable() {
@@ -227,9 +304,8 @@ void serve_pipe(const RunnerConfig &config, std::atomic<bool> &stopping) {
     }
     if (!cleanup_error.empty())
         throw Error(cleanup_error);
-    std::vector<std::pair<std::thread, std::shared_ptr<std::atomic<bool>>>> workers;
-    workers.reserve(33);
-    std::atomic<unsigned> active{0};
+    // Reuse pipe workers: a new thread per request leaves a large Windows working-set high-water mark.
+    PipeWorkers workers(*runner, config);
     auto name = wide_from_utf8(default_pipe_name());
     auto sddl = pipe_acl(config);
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -241,15 +317,7 @@ void serve_pipe(const RunnerConfig &config, std::atomic<bool> &stopping) {
     sa.lpSecurityDescriptor = descriptor;
     sa.bInheritHandle = FALSE;
     while (!stopping.load()) {
-        for (auto it = workers.begin(); it != workers.end();) {
-            if (it->second->load()) {
-                if (it->first.joinable())
-                    it->first.join();
-                it = workers.erase(it);
-            } else
-                ++it;
-        }
-        if (active.load() >= 32) {
+        if (workers.full()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             continue;
         }
@@ -294,43 +362,20 @@ void serve_pipe(const RunnerConfig &config, std::atomic<bool> &stopping) {
         }
         if (stopping.load())
             break;
-        if (active.load() >= 32) {
+        if (workers.full()) {
             DisconnectNamedPipe(pipe.get());
             continue;
         }
-        auto done = std::make_shared<std::atomic<bool>>(false);
-        auto handle = pipe.release();
-        active.fetch_add(1);
         try {
-            std::thread worker([handle, &runner, &active, &config, done]() {
-                Handle owned(handle);
-                try {
-                    auto request = read_message(handle, 10000, 4U * 1024U * 1024U);
-                    auto response = handle_request(*runner, request);
-                    write_exact(handle, encode_frame(response), 10000);
-                    // DisconnectNamedPipe discards unread data. Wait for the client to consume the response first.
-                    if (!FlushFileBuffers(handle)) {
-                        auto code = GetLastError();
-                        if (code != ERROR_BROKEN_PIPE && code != ERROR_NO_DATA && code != ERROR_PIPE_NOT_CONNECTED)
-                            win_check(false, "FlushFileBuffers pipe");
-                    }
-                } catch (const std::exception &e) {
-                    emit_log(config.log_file, std::string("PIPE ERROR: ") + e.what());
-                }
-                DisconnectNamedPipe(handle);
-                active.fetch_sub(1);
-                done->store(true);
-            });
-            workers.emplace_back(std::move(worker), std::move(done));
-        } catch (const std::exception &) {
-            CloseHandle(handle);
-            active.fetch_sub(1);
+            workers.dispatch(pipe.get());
+            pipe.release();
+        } catch (const std::exception &e) {
+            emit_log(config.log_file, std::string("PIPE ERROR: ") + e.what());
+            DisconnectNamedPipe(pipe.get());
         }
     }
     runner->shutdown();
-    for (auto &worker : workers)
-        if (worker.first.joinable())
-            worker.first.join();
+    workers.shutdown();
     shutdown_security_trace();
 }
 

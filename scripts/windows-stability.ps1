@@ -57,7 +57,7 @@ function Write-Report {
 }
 function Get-Usage {
     $process = Get-Process SandboxService -ErrorAction Stop
-    [ordered]@{ pid = $process.Id; rss = $process.WorkingSet64; handles = $process.HandleCount }
+    [ordered]@{ pid = $process.Id; rss = $process.WorkingSet64; private_bytes = $process.PrivateMemorySize64; handles = $process.HandleCount }
 }
 function Get-IdentityProcesses {
     @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object {
@@ -136,7 +136,7 @@ if (Test-Path $configPath) {
 }
 $payloadRoot = Join-Path $root 'payloads'
 $target = Join-Path $payloadRoot 'sandbox_payload.exe'
-$report = [ordered]@{ started_utc = [DateTime]::UtcNow.ToString('o'); requested_runs = $Runs; requested_crashes = $Crashes; completed_runs = 0; completed_crashes = 0; crash_service = [bool]$CrashService; status = 'running' }
+$report = [ordered]@{ started_utc = [DateTime]::UtcNow.ToString('o'); requested_runs = $Runs; requested_crashes = $Crashes; completed_runs = 0; completed_crashes = 0; crash_service = [bool]$CrashService; samples = @(); status = 'running' }
 $job = $null
 try {
     New-Item -ItemType Directory -Force -Path $payloadRoot | Out-Null
@@ -153,7 +153,13 @@ try {
         $result = Get-Json $call.Output
         if ($call.ExitCode -ne 42 -or $null -eq $result -or $result.termination_reason -ne 'exit') { throw "Run $i failed (CLI exit $($call.ExitCode)): $($call.Output)" }
         $report.completed_runs++
-        if (($i + 1) % 100 -eq 0) { Write-Host "Completed $($i + 1)/$Runs runs"; Write-Report }
+        if (($i + 1) % 100 -eq 0) {
+            $sample = Get-Usage
+            $sample.runs = $i + 1
+            $report.samples += $sample
+            Write-Host "Completed $($i + 1)/$Runs runs: $($sample | ConvertTo-Json -Compress)"
+            Write-Report
+        }
     }
     $report.after_runs = Get-Usage
     $report.growth = [ordered]@{
@@ -162,7 +168,8 @@ try {
     }
     Write-Host ($report.growth | ConvertTo-Json -Compress)
     if ($report.growth.rss_percent -gt 5 -or $report.growth.handles_percent -gt 5) {
-        throw "RSS/handle growth exceeded 5%: baseline rss=$($report.baseline.rss) handles=$($report.baseline.handles); after rss=$($report.after_runs.rss) handles=$($report.after_runs.handles); growth rss=$($report.growth.rss_percent)% handles=$($report.growth.handles_percent)%."
+        $samples = ($report.samples | ForEach-Object { "$($_.runs):$($_.rss)/$($_.private_bytes)" }) -join ','
+        throw "RSS/handle growth exceeded 5%: baseline rss=$($report.baseline.rss) private=$($report.baseline.private_bytes) handles=$($report.baseline.handles); after rss=$($report.after_runs.rss) private=$($report.after_runs.private_bytes) handles=$($report.after_runs.handles); growth rss=$($report.growth.rss_percent)% handles=$($report.growth.handles_percent)%; rss/private samples=$samples."
     }
     if ($CrashService) {
         for ($i = 0; $i -lt $Crashes; $i++) {
