@@ -83,6 +83,28 @@ void warn(RunResult &result, const std::string &message) {
 void optional(RunResult &result, const std::string &name, DWORD code) {
     warn(result, name + " not applied: " + std::to_string(code));
 }
+std::string token_path_access(HANDLE token, const std::wstring &path, DWORD access, bool directory) {
+    auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+        return "missing(" + std::to_string(GetLastError()) + ")";
+    if (!ImpersonateLoggedOnUser(token))
+        return "impersonation(" + std::to_string(GetLastError()) + ")";
+    struct Revert {
+        ~Revert() { RevertToSelf(); }
+    } revert;
+    Handle file(CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                            OPEN_EXISTING, directory ? FILE_FLAG_BACKUP_SEMANTICS : 0, nullptr));
+    if (file.get() != INVALID_HANDLE_VALUE)
+        return "ok";
+    return "denied(" + std::to_string(GetLastError()) + ")";
+}
+std::string launch_failure(DWORD code, HANDLE token, const std::string &executable, const std::wstring &work) {
+    auto image = wide_from_utf8(executable);
+    return process_error("CreateProcessAsUser", code) + "; image=" + executable + " [" +
+           token_path_access(token, image, FILE_READ_DATA | FILE_EXECUTE, false) + "]; work=" + utf8_from_wide(work) +
+           " [traverse=" + token_path_access(token, work, FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true) +
+           "; list=" + token_path_access(token, work, FILE_LIST_DIRECTORY, true) + "]";
+}
 DWORD64 mitigations(const Profile &profile, bool win32k) {
     DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |
                     PROCESS_CREATION_MITIGATION_POLICY_DEP_ATL_THUNK_ENABLE |
@@ -470,10 +492,28 @@ void launch_native(const LaunchContext &context, RunResult &result) {
             win32k = false;
             continue;
         }
-        throw Error(process_error("CreateProcessAsUser", last));
+        if (last == ERROR_FILE_NOT_FOUND) {
+            // Some AppContainer hosts resolve the module from the quoted command line rather than
+            // lpApplicationName. The command line still starts with the exact validated image path.
+            command = windows_command_line(executable, context.arguments);
+            if (CreateProcessAsUserW(token.get(), nullptr, command.data(), nullptr, nullptr, TRUE,
+                                     EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS |
+                                         CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
+                                     environment.data(), work.c_str(), &si.StartupInfo, &pi)) {
+                process.reset(pi.hProcess);
+                thread.reset(pi.hThread);
+                process_guard.handle = pi.hProcess;
+                break;
+            }
+            auto fallback = GetLastError();
+            if (fallback != last)
+                optional(result, "CreateProcessAsUser command-line module fallback", fallback);
+        }
+        throw Error(launch_failure(last, token.get(), executable, work));
     }
     if (!process.get())
-        throw Error(process_error("CreateProcessAsUser", last ? last : ERROR_NOT_SUPPORTED));
+        throw Error(launch_failure(last ? last : ERROR_NOT_SUPPORTED, token.get(), executable,
+                                    (context.run_root / L"work").wstring()));
     BOOL in_job = FALSE;
     if (!IsProcessInJob(process.get(), job.get(), &in_job))
         win_check(false, "IsProcessInJob");
