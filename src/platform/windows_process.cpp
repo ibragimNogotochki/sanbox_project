@@ -631,7 +631,8 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     auto start = Clock::now();
     RunState state(context.config, context.run_id, result);
     NetworkPolicy network(context.run_id, state.package_sid(), result);
-    context.log("NETWORK run=" + context.run_id + " filters=8 package=" + state.package_sid());
+    context.log("NETWORK run=" + context.run_id + " filters=8 package=" + state.package_sid() +
+                " sublayer_weight=" + std::to_string(network.sublayer_weight()));
     auto token = restricted_token(context.config, state.logon());
     enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
     enable_privilege(SE_INCREASE_QUOTA_NAME);

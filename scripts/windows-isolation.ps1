@@ -300,7 +300,7 @@ try {
         if ($derived.ExitCode -ne 0 -or (Get-Field $derived.Output 'package') -ne $script:firstSid) { throw "Package SID mismatch: $($derived.Output) / $stdout" }
         $script:firstPackagePath = Get-Field $stdout 'package_path'
         $script:firstPackageRoot = Get-PackageRoot $script:firstPackagePath $result.run_id
-        if (Test-Path $script:firstPackagePath -or Test-Path $script:firstPackageRoot) { throw "Package folder leaked after normal cleanup: $script:firstPackagePath / $script:firstPackageRoot" }
+        if ((Test-Path $script:firstPackagePath) -or (Test-Path $script:firstPackageRoot)) { throw "Package folder leaked after normal cleanup: $script:firstPackagePath / $script:firstPackageRoot" }
         $markerPath = Join-Path (Join-Path (Join-Path $root 'state') $identity) $result.run_id
         if (Test-Path $markerPath) { throw "State marker leaked: $markerPath" }
         $stdout
@@ -358,7 +358,7 @@ try {
             $counts = Wait-WfpClean $heldId
             $path = Join-Path (Join-Path $root 'runs') $heldId
             if (Test-Path $path) { throw "Held run directory leaked: $path" }
-            if (Test-Path $script:heldPackagePath -or Test-Path $script:heldPackageRoot) { throw "Held package folder leaked: $script:heldPackagePath / $script:heldPackageRoot" }
+            if ((Test-Path $script:heldPackagePath) -or (Test-Path $script:heldPackageRoot)) { throw "Held package folder leaked: $script:heldPackagePath / $script:heldPackageRoot" }
             $counts
         } | Out-Null
     }
@@ -385,7 +385,7 @@ try {
                 Restart-Service
                 $path = Join-Path (Join-Path $root 'runs') $crashId
                 $markerPath = Join-Path (Join-Path (Join-Path $root 'state') $identity) $crashId
-                if (Test-Path $path -or Test-Path $markerPath -or Test-Path $script:crashPackagePath -or Test-Path $script:crashPackageRoot) { throw "Crash leaked run directory, state marker or package folder: $path / $markerPath / $script:crashPackagePath / $script:crashPackageRoot" }
+                if ((Test-Path $path) -or (Test-Path $markerPath) -or (Test-Path $script:crashPackagePath) -or (Test-Path $script:crashPackageRoot)) { throw "Crash leaked run directory, state marker or package folder: $path / $markerPath / $script:crashPackagePath / $script:crashPackageRoot" }
                 $owned = @(Get-IdentityProcesses)
                 if ($owned.Count -ne 0) { throw "Crash leaked $($owned.Count) process(es) for $identity" }
                 $counts = Wait-WfpClean $crashId

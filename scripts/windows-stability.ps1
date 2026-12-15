@@ -161,7 +161,9 @@ try {
         handles_percent = [math]::Round((($report.after_runs.handles - $report.baseline.handles) / [double]$report.baseline.handles) * 100, 2)
     }
     Write-Host ($report.growth | ConvertTo-Json -Compress)
-    if ($report.growth.rss_percent -gt 5 -or $report.growth.handles_percent -gt 5) { throw 'RSS/handle growth exceeded 5%.' }
+    if ($report.growth.rss_percent -gt 5 -or $report.growth.handles_percent -gt 5) {
+        throw "RSS/handle growth exceeded 5%: baseline rss=$($report.baseline.rss) handles=$($report.baseline.handles); after rss=$($report.after_runs.rss) handles=$($report.after_runs.handles); growth rss=$($report.growth.rss_percent)% handles=$($report.growth.handles_percent)%."
+    }
     if ($CrashService) {
         for ($i = 0; $i -lt $Crashes; $i++) {
             $id = [guid]::NewGuid().ToString()

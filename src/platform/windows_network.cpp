@@ -95,9 +95,15 @@ struct NetworkPolicy::Impl {
         wfp_check(FwpmSubLayerGetByKey0(engine, &sublayer, &stored_layer), "FwpmSubLayerGetByKey0");
         if (stored_layer) {
             auto weight = stored_layer->weight;
+            auto key_matches = same_guid(stored_layer->subLayerKey, sublayer);
             FwpmFreeMemory0(reinterpret_cast<void **>(&stored_layer));
-            if (weight != 0xffff)
-                throw Error("WFP network sublayer weight was not applied");
+            // BFE assigns the closest available weight when another sublayer already owns 0xffff.
+            // The default block action is hard; verify the assigned key and a nonzero priority, then
+            // independently read back every filter, its action, and its package condition below.
+            if (!key_matches || !weight)
+                throw Error("WFP network sublayer verification failed (requested weight=65535, actual weight=" +
+                            std::to_string(weight) + ")");
+            assigned_weight = weight;
         } else
             throw Error("WFP network sublayer verification returned no object");
         for (const auto &entry : layers) {
@@ -167,6 +173,7 @@ struct NetworkPolicy::Impl {
     std::wstring sublayer_name;
     HANDLE engine = nullptr;
     bool sublayer_added = false;
+    UINT16 assigned_weight = 0;
     std::vector<UINT64> filters;
 };
 NetworkPolicy::NetworkPolicy(const std::string &run_id, const std::string &package, RunResult &result)
@@ -182,6 +189,9 @@ NetworkPolicy::NetworkPolicy(const std::string &run_id, const std::string &packa
         }
         throw Error(error);
     }
+}
+unsigned short NetworkPolicy::sublayer_weight() const {
+    return impl_->assigned_weight;
 }
 NetworkPolicy::~NetworkPolicy() {
     try {

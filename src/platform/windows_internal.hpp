@@ -135,6 +135,7 @@ class NetworkPolicy {
     ~NetworkPolicy();
     NetworkPolicy(const NetworkPolicy &) = delete;
     NetworkPolicy &operator=(const NetworkPolicy &) = delete;
+    unsigned short sublayer_weight() const;
 
   private:
     struct Impl;

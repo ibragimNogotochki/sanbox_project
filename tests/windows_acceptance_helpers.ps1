@@ -6,8 +6,16 @@ $paths = @(Get-ChildItem -LiteralPath $scripts -Filter '*.ps1' -File) + @(Get-Ch
 foreach ($path in $paths) {
     $tokens = $null
     $parseErrors = $null
-    [System.Management.Automation.Language.Parser]::ParseFile($path.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+    $parsed = [System.Management.Automation.Language.Parser]::ParseFile($path.FullName, [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors.Count) { throw "$($path.FullName): $($parseErrors | Out-String)" }
+    # In command argument mode, an unparenthesized `Test-Path $a -or Test-Path $b`
+    # parses `-or` as a cmdlet parameter. It is syntactically valid but fails at runtime.
+    $bad = @($parsed.FindAll({ param($node)
+        $node -is [System.Management.Automation.Language.CommandAst] -and
+        $node.GetCommandName() -eq 'Test-Path' -and
+        @($node.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -in @('or', 'and') }).Count -gt 0
+    }, $true))
+    if ($bad.Count) { throw "$($path.FullName): Test-Path must be parenthesized before -or/-and: $($bad[0].Extent.Text)" }
 }
 # An unbraced variable followed by a colon is a real parser error, not just a lint warning.
 $invalid = '"Crash ' + '$i' + ': payload"'
@@ -15,6 +23,15 @@ $tokens = $null
 $parseErrors = $null
 [System.Management.Automation.Language.Parser]::ParseInput($invalid, [ref]$tokens, [ref]$parseErrors) | Out-Null
 if (-not $parseErrors.Count) { throw 'PowerShell parser did not detect an invalid variable-colon interpolation.' }
+$invalidPath = 'if (Test-Path ' + '$a -or Test-Path $b) {}'
+$tokens = $null
+$parseErrors = $null
+$invalidAst = [System.Management.Automation.Language.Parser]::ParseInput($invalidPath, [ref]$tokens, [ref]$parseErrors)
+$bad = @($invalidAst.FindAll({ param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Test-Path' -and
+    @($node.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -in @('or', 'and') }).Count -gt 0
+}, $true))
+if ($parseErrors.Count -or $bad.Count -ne 1) { throw 'PowerShell AST regression did not detect -or being consumed as a Test-Path parameter.' }
 
 $scriptPath = Join-Path $scripts 'windows-acceptance.ps1'
 $tokens = $null
