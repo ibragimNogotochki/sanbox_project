@@ -28,6 +28,13 @@ if ($json.ExitCode -ne 42 -or $null -eq $json.Result -or $json.Result.exit_code 
 if ($PSNativeCommandUseErrorActionPreference -ne $true) { throw 'Native command preference was not restored' }
 if ($LASTEXITCODE -ne 0) { throw 'Native exit code leaked after capture' }
 
+$failureCommand = 'Write-Output ''{"exit_code":0,"termination_reason":"internal_error","error":"CreateProcessAsUser: 2"}''; exit 125'
+$failure = Invoke-SandboxJson -Executable $hostExe -Arguments (Get-TestArguments $failureCommand)
+if ($failure.ExitCode -ne 125 -or $null -eq $failure.Result -or $failure.Result.exit_code -ne 0 -or $failure.Result.termination_reason -ne 'internal_error' -or $failure.Result.error -ne 'CreateProcessAsUser: 2') {
+    throw "Internal error must stay distinct from payload exit 42: $($failure | ConvertTo-Json -Compress)"
+}
+if ($LASTEXITCODE -ne 0) { throw 'Internal error exit code leaked after capture' }
+
 $invalid = Invoke-SandboxJson -Executable $hostExe -Arguments (Get-TestArguments 'Write-Output not-json; exit 2')
 if ($invalid.ExitCode -ne 2 -or $null -ne $invalid.Result -or $invalid.Output -ne 'not-json') {
     throw "Invalid JSON diagnostics failed: $($invalid | ConvertTo-Json -Compress)"

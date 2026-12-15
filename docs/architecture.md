@@ -26,8 +26,8 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 7. IO completion port, ассоциация с Job Object.
 8. stdio pipes с DACL текущего package SID и Low SACL; в `STARTUPINFOEX` наследуются только три нужных handle.
 9. `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, `HANDLE_LIST`, `SECURITY_CAPABILITIES` без capabilities, `JOB_LIST`, отдельный `CHILD_PROCESS_POLICY` для strict.
-10. `CreateProcessAsUserW(CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|DETACHED_PROCESS|CREATE_UNICODE_ENVIRONMENT)`.
-11. `IsProcessInJob`/`AssignProcessToJobObject` до `ResumeThread`; проверка Low IL и совпадения AppContainer SID самого процесса.
+10. `CreateProcessAsUserW(CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|DETACHED_PROCESS|CREATE_UNICODE_ENVIRONMENT)`; `LOCALAPPDATA` в стартовом блоке указывает на реальный LocalAppData sandbox-учётки, где зарегистрирован package.
+11. `IsProcessInJob`/`AssignProcessToJobObject` до `ResumeThread`; проверка Low IL и совпадения AppContainer SID самого процесса. Windows переписывает `LOCALAPPDATA/TEMP/TMP` для AppContainer; пока процесс suspended, служба восстанавливает в его PEB исходные одноразовые пути и сверяет блок. При ошибке процесс завершается до исполнения.
 12. Watchdog: wall clock, output cap, cancellation, Job notifications; `TerminateJobObject` при триггере.
 13. Job accounting/`GetProcessTimes`, stdout/stderr, очистка каталога; WFP-фильтры, AppContainer-профиль и маркер удаляются в RAII-порядке. После аварии службы stale-состояние удаляется при старте.
 

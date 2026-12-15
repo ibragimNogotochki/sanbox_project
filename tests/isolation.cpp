@@ -191,9 +191,27 @@ struct StatePaths {
     std::filesystem::path localappdata;
     std::filesystem::path known;
 };
+bool same_path(const std::filesystem::path &left, const std::filesystem::path &right) {
+    auto a = left.lexically_normal().wstring(), b = right.lexically_normal().wstring();
+    std::transform(a.begin(), a.end(), a.begin(), [](wchar_t ch) { return static_cast<wchar_t>(towlower(ch)); });
+    std::transform(b.begin(), b.end(), b.begin(), [](wchar_t ch) { return static_cast<wchar_t>(towlower(ch)); });
+    return a == b;
+}
 StatePaths paths(const Folder &known) {
-    return {std::filesystem::current_path(), std::filesystem::path(env(L"TEMP")), std::filesystem::path(env(L"USERPROFILE")),
-            std::filesystem::path(env(L"APPDATA")), std::filesystem::path(env(L"LOCALAPPDATA")), std::filesystem::path(known.path)};
+    auto work = std::filesystem::current_path();
+    auto root = work.parent_path();
+    auto tmp = std::filesystem::path(env(L"TEMP"));
+    auto profile = std::filesystem::path(env(L"USERPROFILE"));
+    auto appdata = std::filesystem::path(env(L"APPDATA"));
+    auto localappdata = std::filesystem::path(env(L"LOCALAPPDATA"));
+    if (!same_path(tmp, root / "tmp") || !same_path(std::filesystem::path(env(L"TMP")), tmp) ||
+        !same_path(std::filesystem::path(env(L"HOME")), work) || !same_path(profile, root / "profile") ||
+        !same_path(appdata, profile) || !same_path(localappdata, profile))
+        throw std::runtime_error("payload environment did not retain the service's disposable paths: TEMP=" + narrow(tmp.wstring()) +
+                                 " TMP=" + narrow(env(L"TMP")) + " HOME=" + narrow(env(L"HOME")) +
+                                 " USERPROFILE=" + narrow(profile.wstring()) + " APPDATA=" + narrow(appdata.wstring()) +
+                                 " LOCALAPPDATA=" + narrow(localappdata.wstring()));
+    return {work, tmp, profile, appdata, localappdata, std::filesystem::path(known.path)};
 }
 void write_registry(const std::string &marker) {
     HKEY key = nullptr;

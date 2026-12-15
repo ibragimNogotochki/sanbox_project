@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -274,6 +275,86 @@ std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::st
            object_label(work) + "]" + parent_status + "; package_ancestors=" + package_ancestors +
            "; package_folder=" + package_folder(logon, package) +
            "; token=[" + token_summary(token, identity, group, package) + "]";
+}
+void restore_payload_environment(HANDLE process, const std::wstring &environment) {
+    // Windows rewrites LOCALAPPDATA/TEMP/TMP for an AppContainer from the launch block. The launch
+    // must name the account's real LocalAppData (where the package is registered); the payload must
+    // receive only the service's disposable paths. Restore the block before the initial thread runs.
+    static_assert(sizeof(void *) == 8, "the Windows sandbox targets x64");
+    struct BasicInformation {
+        LONG status;
+        void *peb;
+        ULONG_PTR affinity;
+        LONG priority;
+        ULONG_PTR pid;
+        ULONG_PTR parent;
+    };
+    using QueryProcess = LONG(WINAPI *)(HANDLE, DWORD, void *, ULONG, ULONG *);
+    auto module = GetModuleHandleW(L"ntdll.dll");
+    auto address = module ? GetProcAddress(module, "NtQueryInformationProcess") : nullptr;
+    QueryProcess query = nullptr;
+    if (address) {
+        static_assert(sizeof(query) == sizeof(address), "Windows function pointers must have equal size");
+        std::memcpy(&query, &address, sizeof(query));
+    }
+    if (!query)
+        throw Error("NtQueryInformationProcess is unavailable for the AppContainer environment");
+    BasicInformation basic{};
+    ULONG returned = 0;
+    auto status = query(process, 0 /* ProcessBasicInformation */, &basic, sizeof(basic), &returned);
+    if (status < 0 || !basic.peb)
+        throw Error("NtQueryInformationProcess AppContainer environment: NTSTATUS " + std::to_string(status));
+    auto read = [&](std::uintptr_t address, void *value, std::size_t size) {
+        SIZE_T transferred = 0;
+        if (!address || !ReadProcessMemory(process, reinterpret_cast<void *>(address), value, size, &transferred))
+            win_check(false, "ReadProcessMemory AppContainer environment");
+        if (transferred != size)
+            throw Error(process_error("ReadProcessMemory AppContainer environment", ERROR_PARTIAL_COPY));
+    };
+    auto write = [&](std::uintptr_t address, const void *value, std::size_t size) {
+        SIZE_T transferred = 0;
+        if (!address || !WriteProcessMemory(process, reinterpret_cast<void *>(address), value, size, &transferred))
+            win_check(false, "WriteProcessMemory AppContainer environment");
+        if (transferred != size)
+            throw Error(process_error("WriteProcessMemory AppContainer environment", ERROR_PARTIAL_COPY));
+    };
+    // Native x64 offsets: PEB.ProcessParameters (0x20), RTL_USER_PROCESS_PARAMETERS.Environment
+    // (0x80) and EnvironmentSize (0x3f0). These are stable across Windows 10/11 and Server 2019+.
+    constexpr std::uintptr_t parameters_offset = 0x20, environment_offset = 0x80, size_offset = 0x3f0;
+    std::uintptr_t parameters = 0, old = 0, capacity = 0;
+    read(reinterpret_cast<std::uintptr_t>(basic.peb) + parameters_offset, &parameters, sizeof(parameters));
+    if (!parameters)
+        throw Error("AppContainer process parameters are unavailable");
+    read(parameters + environment_offset, &old, sizeof(old));
+    read(parameters + size_offset, &capacity, sizeof(capacity));
+    auto bytes = environment.size() * sizeof(wchar_t);
+    if (environment.size() < 2 || environment[environment.size() - 1] || environment[environment.size() - 2] ||
+        bytes > 65536)
+        throw Error("invalid service AppContainer environment block");
+    if (old && capacity >= bytes && capacity <= 1024 * 1024) {
+        std::vector<unsigned char> current(bytes);
+        read(old, current.data(), bytes);
+        if (std::memcmp(current.data(), environment.data(), bytes) == 0) {
+            if (capacity != bytes)
+                write(parameters + size_offset, &bytes, sizeof(bytes));
+            return;
+        }
+    }
+    if (!old || capacity < bytes || capacity > 1024 * 1024) {
+        auto allocation = VirtualAllocEx(process, nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!allocation)
+            win_check(false, "VirtualAllocEx AppContainer environment");
+        old = reinterpret_cast<std::uintptr_t>(allocation);
+        write(old, environment.data(), bytes);
+        write(parameters + environment_offset, &old, sizeof(old));
+    } else {
+        write(old, environment.data(), bytes);
+    }
+    write(parameters + size_offset, &bytes, sizeof(bytes));
+    std::vector<unsigned char> current(bytes);
+    read(old, current.data(), bytes);
+    if (std::memcmp(current.data(), environment.data(), bytes) != 0)
+        throw Error("AppContainer environment readback mismatch");
 }
 std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &application, const std::wstring &command,
                            const std::wstring &environment, const std::wstring &payload_environment,
@@ -767,6 +848,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     verify_low_integrity(process_token.get());
     verify_appcontainer(process_token.get(), state.package_sid());
     process_token.reset();
+    restore_payload_environment(process.get(), payload_environment);
     query_policy(process.get(), result, context.profile);
     auto trace_profile = context.profile;
     trace_profile.child_policy = child_attribute;
