@@ -172,10 +172,11 @@ void grant_run_traversal(const std::filesystem::path &path, const std::string &i
     if (!dacl) // A null DACL already allows traversal; never replace it with a restrictive DACL.
         return;
     std::vector<std::pair<std::vector<unsigned char>, DWORD>> principals;
-    principals.reserve(2);
-    // CreateProcessAsUser opens the working directory as the base identity. Grant standard RX
-    // (including directory listing), but no write access; package-specific ACLs still isolate runs.
+    principals.reserve(3);
+    // The base user and its dedicated local group must both be usable by restricted-token access checks.
+    // Grant standard RX (including directory listing), but no write access; package ACLs still isolate runs.
     principals.emplace_back(sid_bytes(account_sid(identity)), 0x1200a9);
+    principals.emplace_back(sid_bytes(execution_group_sid(identity)), 0x1200a9);
     principals.emplace_back(sid_bytes("S-1-15-2-1"), 0x1000a0); // ALL APPLICATION PACKAGES: traverse only.
     std::vector<EXPLICIT_ACCESSW> entries;
     for (auto &principal : principals) {
@@ -307,7 +308,8 @@ void prepare_run_directory(const std::filesystem::path &root, const std::string 
             grant_run_traversal(root.parent_path(), identity);
             // CreateProcessAsUser opens the directory and image as the base token. RX is read-only;
             // package-specific ACLs still govern run state and prevent cross-run access.
-            identity_traversal = L"(A;;0x1200a9;;;" + wide_from_utf8(account_sid(identity)) + L")";
+            identity_traversal = L"(A;;0x1200a9;;;" + wide_from_utf8(account_sid(identity)) +
+                                 L")(A;;0x1200a9;;;" + wide_from_utf8(execution_group_sid(identity)) + L")";
         }
         auto root_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" + wide_from_utf8(package) +
                                L")" + identity_traversal + L"S:(ML;OICI;NW;;;LW)";
@@ -362,7 +364,7 @@ void cleanup_run_directory(const std::filesystem::path &root) {
     throw Error("cleanup failed: " + ec.message());
 }
 std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid,
-                          const std::string &package) {
+                          const std::string &package, const std::string &group) {
     auto source = std::filesystem::path(wide_from_utf8(executable));
     wchar_t directory[32768];
     auto length = GetWindowsDirectoryW(directory, 32768);
@@ -374,6 +376,8 @@ std::string copy_payload(const std::string &executable, const std::filesystem::p
     std::wstring image_descriptor = L"D:P(A;;FA;;;SY)(A;;FA;;;BA)";
     if (!sid.empty())
         image_descriptor += L"(A;;0x1200a9;;;" + wide_from_utf8(sid) + L")";
+    if (!group.empty())
+        image_descriptor += L"(A;;0x1200a9;;;" + wide_from_utf8(group) + L")";
     if (!package.empty())
         image_descriptor += L"(A;;0x1200a9;;;" + wide_from_utf8(package) + L")";
     image_descriptor += L"S:(ML;;NW;;;ME)";

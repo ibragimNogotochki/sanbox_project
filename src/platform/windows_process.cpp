@@ -93,23 +93,44 @@ std::vector<unsigned char> token_information(HANDLE token, TOKEN_INFORMATION_CLA
         return {};
     return data;
 }
-std::string token_summary(HANDLE token, const std::string &identity) {
+std::string token_summary(HANDLE token, const std::string &identity, const std::string &group,
+                           const std::string &package) {
     auto user = token_information(token, TokenUser);
+    auto normal = token_information(token, TokenGroups);
     auto restricted = token_information(token, TokenRestrictedSids);
     auto level = token_information(token, TokenIntegrityLevel);
+    auto privileges = token_information(token, TokenPrivileges);
     std::string result;
-    if (!user.empty())
-        result += "user=" + sid_string(reinterpret_cast<TOKEN_USER *>(user.data())->User.Sid);
+    if (!user.empty()) {
+        auto info = reinterpret_cast<TOKEN_USER *>(user.data());
+        result += "user=" + sid_string(info->User.Sid) + "/" + std::to_string(info->User.Attributes);
+    }
     if (!level.empty())
         result += "; il=" + sid_string(reinterpret_cast<TOKEN_MANDATORY_LABEL *>(level.data())->Label.Sid);
-    if (!restricted.empty()) {
-        auto groups = reinterpret_cast<TOKEN_GROUPS *>(restricted.data());
-        auto expected = sid_bytes(identity);
-        bool found = false;
+    auto describe = [](const std::vector<unsigned char> &data, const std::string &sid) {
+        if (data.empty())
+            return std::string("n/a");
+        auto groups = reinterpret_cast<const TOKEN_GROUPS *>(data.data());
+        auto expected = sid_bytes(sid);
         for (DWORD i = 0; i < groups->GroupCount; ++i)
             if (EqualSid(groups->Groups[i].Sid, expected.data()))
-                found = true;
-        result += found ? "; identity_restricted=yes" : "; identity_restricted=no";
+                return std::to_string(groups->Groups[i].Attributes);
+        return std::string("no");
+    };
+    result += "; identity=" + describe(normal, identity) + "/" + describe(restricted, identity) + "; group=" +
+              describe(normal, group) + "/" + describe(restricted, group) + "; package=" + describe(normal, package) +
+              "/" + describe(restricted, package);
+    if (!privileges.empty()) {
+        auto data = reinterpret_cast<TOKEN_PRIVILEGES *>(privileges.data());
+        LUID traverse{};
+        if (LookupPrivilegeValueW(nullptr, SE_CHANGE_NOTIFY_NAME, &traverse)) {
+            std::string found = "no";
+            for (DWORD i = 0; i < data->PrivilegeCount; ++i)
+                if (data->Privileges[i].Luid.HighPart == traverse.HighPart &&
+                    data->Privileges[i].Luid.LowPart == traverse.LowPart)
+                    found = std::to_string(data->Privileges[i].Attributes);
+            result += "; traverse_priv=" + found;
+        }
     }
     return result.empty() ? "unavailable" : result;
 }
@@ -178,10 +199,12 @@ std::string token_path_access(HANDLE token, const std::wstring &path, DWORD acce
     return "denied(" + std::to_string(GetLastError()) + ")";
 }
 std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::string &identity,
-                            const std::string &package, const std::string &executable, const std::wstring &work) {
+                            const std::string &group, const std::string &package, const std::string &executable,
+                            const std::wstring &work) {
     auto image = wide_from_utf8(executable);
     auto traverse = token_path_access(token, work, FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true);
     auto list = token_path_access(token, work, FILE_LIST_DIRECTORY, true);
+    auto attributes = traverse == "ok" ? "ok" : token_path_access(token, work, FILE_READ_ATTRIBUTES, true);
     std::string parent_status;
     if (traverse != "ok") {
         auto parent = std::filesystem::path(work).parent_path();
@@ -189,20 +212,28 @@ std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::st
             auto status = token_path_access(token, parent.wstring(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true);
             if (status != "ok") {
                 parent_status = "; ancestor=" + path_string(parent) + " [" + status + "; identity_mask=" +
-                                principal_mask(parent.wstring(), identity) + "; package_mask=" +
+                                principal_mask(parent.wstring(), identity) + "; group_mask=" +
+                                principal_mask(parent.wstring(), group) + "; package_mask=" +
                                 principal_mask(parent.wstring(), package) + "; label=" + object_label(parent.wstring()) + "]";
                 break;
             }
             parent = parent.parent_path();
         }
+        auto run = std::filesystem::path(work).parent_path();
+        auto runs = run.parent_path();
+        auto root = runs.parent_path();
+        parent_status += "; upper=" + token_path_access(token, runs.wstring(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true) +
+                         "/" + token_path_access(token, root.wstring(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true) +
+                         "; masks=" + principal_mask(runs.wstring(), group) + "/" + principal_mask(root.wstring(), group) +
+                         "; labels=" + object_label(runs.wstring()) + "/" + object_label(root.wstring());
     }
     auto logon_status = logon ? token_path_access(logon, work, FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true) : "none";
     return process_error("CreateProcessAsUser", code) + "; image=" + executable + " [" +
            token_path_access(token, image, FILE_READ_DATA | FILE_EXECUTE, false) + "]; work=" + utf8_from_wide(work) +
-           " [traverse=" + traverse + "; list=" + list + "; logon=" + logon_status + "; identity_mask=" +
-           principal_mask(work, identity) + "; package_mask=" + principal_mask(work, package) + "; label=" +
-           object_label(work) + "]" + parent_status +
-           "; token=[" + token_summary(token, identity) + "]";
+           " [traverse=" + traverse + "; list=" + list + "; attributes=" + attributes + "; logon=" + logon_status + "; identity_mask=" +
+           principal_mask(work, identity) + "; group_mask=" + principal_mask(work, group) + "; package_mask=" +
+           principal_mask(work, package) + "; label=" + object_label(work) + "]" + parent_status +
+           "; token=[" + token_summary(token, identity, group, package) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
     DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |
@@ -478,11 +509,12 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     RunState state(context.config, context.run_id, result);
     NetworkPolicy network(context.run_id, state.package_sid(), result);
     context.log("NETWORK run=" + context.run_id + " filters=8 package=" + state.package_sid());
-    auto token = restricted_token(context.config, state.logon());
+    auto token = restricted_token(context.config, state.logon(), state.package_sid());
     enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
     enable_privilege(SE_INCREASE_QUOTA_NAME);
     auto identity = account_sid(context.config.identity);
-    auto executable = copy_payload(context.command, context.run_root / L"work", identity, state.package_sid());
+    auto group = execution_group_sid(context.config.identity);
+    auto executable = copy_payload(context.command, context.run_root / L"work", identity, state.package_sid(), group);
     auto command = windows_command_line(executable, context.arguments);
     auto environment = environment_block(context, context.config.require_identity && !context.config.allow_system_token
                                                       ? context.config.identity
@@ -608,10 +640,10 @@ void launch_native(const LaunchContext &context, RunResult &result) {
             if (fallback != last)
                 optional(result, "CreateProcessAsUser command-line module fallback", fallback);
         }
-        throw Error(launch_failure(last, token.get(), state.logon(), identity, state.package_sid(), executable, work));
+        throw Error(launch_failure(last, token.get(), state.logon(), identity, group, state.package_sid(), executable, work));
     }
     if (!process.get())
-        throw Error(launch_failure(last ? last : ERROR_NOT_SUPPORTED, token.get(), state.logon(), identity,
+        throw Error(launch_failure(last ? last : ERROR_NOT_SUPPORTED, token.get(), state.logon(), identity, group,
                                     state.package_sid(), executable, (context.run_root / L"work").wstring()));
     BOOL in_job = FALSE;
     if (!IsProcessInJob(process.get(), job.get(), &in_job))

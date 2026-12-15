@@ -96,6 +96,7 @@ std::string sid_string(PSID sid);
 std::vector<unsigned char> sid_bytes(const std::string &sid);
 std::string account_sid(const std::string &name);
 std::string client_group_sid();
+std::string execution_group_sid(const std::string &identity);
 void secure_named_object(const std::wstring &path, const std::wstring &sddl, bool file = false);
 std::wstring security_descriptor(const std::string &sid, bool pipe, bool directory, bool traverse_only = false,
                                   const std::string &package = "");
@@ -104,9 +105,9 @@ void grant_run_traversal(const std::filesystem::path &path, const std::string &i
 std::wstring environment_block(const LaunchContext &context, const std::string &identity);
 std::wstring windows_command_line(const std::string &executable, const std::vector<std::string> &args);
 std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid,
-                          const std::string &package = "");
+                          const std::string &package = "", const std::string &group = "");
 Handle identity_logon(const std::string &name);
-Handle restricted_token(const RunnerConfig &config, HANDLE logon = nullptr);
+Handle restricted_token(const RunnerConfig &config, HANDLE logon, const std::string &package);
 bool is_system();
 void verify_low_integrity(HANDLE token);
 std::string run_package_sid(const std::string &run_id);

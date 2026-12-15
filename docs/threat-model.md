@@ -15,7 +15,7 @@
 
 - Запись в `C:\Windows`, `Program Files`, чужие профили: Low IL + отдельная учётка + package-specific DACL/SACL. `%USERPROFILE%` указывает на одноразовый каталог текущего UUID; общий служебный профиль защищён.
 - Дочерние процессы: Job `ACTIVE_PROCESS=1`, `ProcessChildProcessPolicy` в strict, отсутствие breakaway flags; `JOB_LIST` до старта.
-- Кража привилегий: restricted token, `DISABLE_MAX_PRIVILEGE|LUA_TOKEN`, удаление опасных привилегий, Low IL.
+- Кража привилегий: restricted token, `DISABLE_MAX_PRIVILEGE|LUA_TOKEN`, удаление опасных привилегий, Low IL. Для доступа к каталогам запуска используется отдельная локальная группа `SandboxRunnerIdentity-<identity>`; package SID текущего UUID разрешён в restricting SIDs для его собственных state-объектов.
 - Динамический код/unsigned DLL: strict запрещает динамический код и Microsoft-only policy; jit-friendly явно ослабляет эти две политики для совместимости.
 - Extension points, remote/Low-label images, font loading: process mitigation attributes.
 - Clipboard/UI/global atoms: Job UI restrictions. GUI не поддерживается; `disable_win32k` доступен как опция профиля.

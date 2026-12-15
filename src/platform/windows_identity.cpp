@@ -22,6 +22,9 @@ std::string secret_path(const std::string &name) {
 std::string group_name() {
     return "SandboxRunnerClients";
 }
+std::string identity_group_name(const std::string &identity) {
+    return "SandboxRunnerIdentity-" + identity;
+}
 void nt_check(NTSTATUS status, const std::string &operation) {
     if (status != 0)
         throw Error(process_error(operation, LsaNtStatusToWinError(status)));
@@ -37,6 +40,21 @@ std::wstring computer_name() {
         win_check(false, "GetComputerName");
     return std::wstring(buffer, n);
 }
+std::string local_group_sid(const std::string &name) {
+    auto qualified = computer_name() + L"\\" + wide_from_utf8(name);
+    DWORD size = 0, domain_size = 0;
+    SID_NAME_USE use{};
+    LookupAccountNameW(nullptr, qualified.c_str(), nullptr, &size, nullptr, &domain_size, &use);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        win_check(false, "LookupAccountName " + name);
+    std::vector<unsigned char> sid(size);
+    std::wstring domain(domain_size, L'\0');
+    if (!LookupAccountNameW(nullptr, qualified.c_str(), sid.data(), &size, domain.data(), &domain_size, &use))
+        win_check(false, "LookupAccountName " + name);
+    if (use != SidTypeAlias && use != SidTypeGroup && use != SidTypeWellKnownGroup)
+        throw Error(name + " is not a local group");
+    return sid_string(sid.data());
+}
 std::wstring alias_name(const std::string &sid) {
     auto bytes = sid_bytes(sid);
     DWORD name_size = 0, domain_size = 0;
@@ -49,10 +67,10 @@ std::wstring alias_name(const std::string &sid) {
         win_check(false, "LookupAccountSid");
     return name;
 }
-void add_group(const std::string &name) {
+void add_group(const std::string &name, const std::wstring &comment_text) {
     LOCALGROUP_INFO_1 info{};
     std::wstring wide = wide_from_utf8(name);
-    std::wstring comment = L"Authorized SandboxRunner pipe clients";
+    std::wstring comment = comment_text;
     info.lgrpi1_name = wide.data();
     info.lgrpi1_comment = comment.data();
     DWORD parameter = 0;
@@ -156,22 +174,24 @@ SecureString load_password(const std::string &name) {
     SecureZeroMemory(out.pbData, out.cbData);
     return password;
 }
-void create_data_dirs(const std::string &sid) {
+void create_data_dirs(const std::string &sid, const std::string &group) {
     auto root = path_from_utf8(service_data_root());
     std::error_code ec;
     std::filesystem::create_directories(root, ec);
     if (ec)
         throw Error("cannot create service data root: " + ec.message());
-    secure_named_object(root.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" +
-                                           wide_from_utf8(sid) + L")(A;;0x1000a0;;;S-1-15-2-1)");
+    auto identity_access = L"(A;;0x1200a9;;;" + wide_from_utf8(sid) + L")(A;;0x1200a9;;;" +
+                           wide_from_utf8(group) + L")";
+    auto traversal_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" + identity_access +
+                                L"(A;;0x1000a0;;;S-1-15-2-1)S:(ML;;NW;;;LW)";
+    secure_named_object(root.wstring(), traversal_descriptor);
     for (const auto *name : {L"runs", L"payloads", L"profile", L"state"}) {
         auto path = root / name;
         std::filesystem::create_directories(path, ec);
         if (ec)
             throw Error("cannot create service data directory: " + ec.message());
         if (std::wstring(name) == L"runs")
-            secure_named_object(path.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" +
-                                                   wide_from_utf8(sid) + L")(A;;0x1000a0;;;S-1-15-2-1)");
+            secure_named_object(path.wstring(), traversal_descriptor);
         else
             secure_named_object(path.wstring(), security_descriptor_admin());
     }
@@ -179,19 +199,10 @@ void create_data_dirs(const std::string &sid) {
 } // namespace
 
 std::string client_group_sid() {
-    auto qualified = computer_name() + L"\\" + wide_from_utf8(group_name());
-    DWORD size = 0, domain_size = 0;
-    SID_NAME_USE use{};
-    LookupAccountNameW(nullptr, qualified.c_str(), nullptr, &size, nullptr, &domain_size, &use);
-    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER)
-        win_check(false, "LookupAccountName SandboxRunnerClients");
-    std::vector<unsigned char> sid(size);
-    std::wstring domain(domain_size, L'\0');
-    if (!LookupAccountNameW(nullptr, qualified.c_str(), sid.data(), &size, domain.data(), &domain_size, &use))
-        win_check(false, "LookupAccountName SandboxRunnerClients");
-    if (use != SidTypeAlias && use != SidTypeGroup && use != SidTypeWellKnownGroup)
-        throw Error("SandboxRunnerClients is not a local group");
-    return sid_string(sid.data());
+    return local_group_sid(group_name());
+}
+std::string execution_group_sid(const std::string &identity) {
+    return local_group_sid(identity_group_name(identity));
 }
 
 WindowsIdentity ensure_identity(const std::string &name, bool create) {
@@ -200,6 +211,16 @@ WindowsIdentity ensure_identity(const std::string &name, bool create) {
     auto sid = account_sid(name);
     if (!std::filesystem::exists(path_from_utf8(secret_path(name))))
         throw Error("sandbox identity secret is missing; run SandboxService.exe --setup as administrator");
+    if (!create && is_system()) {
+        try {
+            execution_group_sid(name);
+        } catch (const Error &) {
+            // Upgrade an existing installation without requiring recreation of the account or secret.
+            auto group = identity_group_name(name);
+            add_group(group, L"SandboxRunner execution identity");
+            add_user_to_group(name, wide_from_utf8(group));
+        }
+    }
     return {name, sid};
 }
 void provision_identity(const std::string &name) {
@@ -216,8 +237,9 @@ void provision_identity(const std::string &name) {
     auto path = secret_path(name);
     if (exists && !std::filesystem::exists(path_from_utf8(path)))
         throw Error("account already exists but identity secret is missing; refusing to reset an existing account");
+    SecureString password;
     if (!exists) {
-        auto password = generate_password();
+        password = generate_password();
         USER_INFO_1 info{};
         info.usri1_name = wide.data();
         info.usri1_password = password.value.data();
@@ -227,15 +249,17 @@ void provision_identity(const std::string &name) {
         info.usri1_comment = comment.data();
         DWORD parameter = 0;
         net_check(NetUserAdd(nullptr, 1, reinterpret_cast<LPBYTE>(&info), &parameter), "NetUserAdd");
-        auto sid = account_sid(name);
-        create_data_dirs(sid);
-        store_password(name, password);
     }
     auto sid = account_sid(name);
-    create_data_dirs(sid);
+    auto execution_group = identity_group_name(name);
+    add_group(execution_group, L"SandboxRunner execution identity");
+    add_user_to_group(name, wide_from_utf8(execution_group));
+    create_data_dirs(sid, execution_group_sid(name));
+    if (!exists)
+        store_password(name, password);
     add_user_to_group(name, alias_name("S-1-5-32-545"));
     rights(sid);
-    add_group(group_name());
+    add_group(group_name(), L"Authorized SandboxRunner pipe clients");
     HKEY key = nullptr;
     auto registry = RegCreateKeyExW(HKEY_LOCAL_MACHINE,
                                     L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\SandboxRunner", 0,
@@ -259,12 +283,14 @@ Handle identity_logon(const std::string &name) {
         win_check(false, "LogonUser (batch)");
     return logon;
 }
-Handle restricted_token(const RunnerConfig &config, HANDLE logon) {
+Handle restricted_token(const RunnerConfig &config, HANDLE logon, const std::string &package) {
     Handle primary;
-    std::string restrict_sid = "S-1-5-32-545";
+    std::string identity_sid;
+    std::string group_sid;
     if (config.require_identity && !config.allow_system_token) {
         auto identity = ensure_identity(config.identity, false);
-        restrict_sid = identity.sid;
+        identity_sid = identity.sid;
+        group_sid = execution_group_sid(config.identity);
         Handle owned;
         if (!logon) {
             owned = identity_logon(config.identity);
@@ -288,12 +314,12 @@ Handle restricted_token(const RunnerConfig &config, HANDLE logon) {
         primary.reset(duplicated);
     }
     std::vector<std::vector<unsigned char>> restricted_sids;
-    restricted_sids.reserve(4);
+    restricted_sids.reserve(8);
     std::vector<SID_AND_ATTRIBUTES> restricting;
     std::set<std::string> seen;
-    for (const auto &value :
-         {restrict_sid, std::string("S-1-1-0"), std::string("S-1-5-11"), std::string("S-1-5-32-545")}) {
-        if (!seen.insert(value).second)
+    for (const auto &value : {identity_sid, group_sid, package, std::string("S-1-15-2-1"), std::string("S-1-1-0"),
+                              std::string("S-1-5-11"), std::string("S-1-5-32-545")}) {
+        if (value.empty() || !seen.insert(value).second)
             continue;
         restricted_sids.push_back(sid_bytes(value));
         SID_AND_ATTRIBUTES entry{};
