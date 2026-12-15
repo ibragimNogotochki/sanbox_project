@@ -22,13 +22,40 @@ function Write-Report {
     $report.finished_utc = [DateTime]::UtcNow.ToString('o')
     $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $reportPath -Encoding UTF8
 }
+function Get-StageParameters {
+    param([string]$Name, [hashtable]$Options)
+    # Script parameters must be splatted by name. An array would pass '-BuildDir' and
+    # '-ConfirmDisposableVM' as literal positional values, not as parameter names.
+    $parameters = @{ BuildDir = $Options.BuildDir; ConfirmDisposableVM = $Options.ConfirmDisposableVM }
+    switch ($Name) {
+        'smoke' {
+            if ($Options.Setup) { $parameters.Setup = $true }
+            if (-not $Options.SkipClientSmoke) { $parameters.RequireClientSmoke = $true }
+            if (-not $Options.SkipAttacks) { $parameters.Attacks = $true }
+        }
+        'isolation' {
+            $parameters.ReportPath = Join-Path $Options.ArtifactsDir 'windows-isolation.json'
+            if ($Options.Crashes -gt 0 -and -not $Options.SkipStability) { $parameters.CrashService = $true }
+        }
+        'attack-demos' { }
+        'conditional-A8' { $parameters.Cases = @('dynamic') }
+        'stability' {
+            $parameters.Runs = [int]$Options.Runs
+            $parameters.Crashes = [int]$Options.Crashes
+            $parameters.ReportPath = Join-Path $Options.ArtifactsDir 'windows-stability.json'
+            if ($Options.Crashes -gt 0) { $parameters.CrashService = $true }
+        }
+        default { throw "Unknown acceptance stage: $Name" }
+    }
+    return $parameters
+}
 function Invoke-Stage {
-    param([string]$Name, [string]$Script, [string[]]$Arguments = @())
+    param([string]$Name, [string]$Script, [hashtable]$Parameters = @{})
     $entry = [ordered]@{ name = $Name; status = 'passed'; started_utc = [DateTime]::UtcNow.ToString('o'); log = "$Name.log" }
     $log = Join-Path $ArtifactsDir $entry.log
     $global:LASTEXITCODE = 0
     try {
-        & $Script @Arguments *>&1 | Tee-Object -FilePath $log
+        & $Script @Parameters *>&1 | Tee-Object -FilePath $log
         if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { throw "$Name exited $LASTEXITCODE" }
     } catch {
         $entry.status = 'failed'
@@ -44,24 +71,37 @@ function Add-Skipped {
     param([string]$Name, [string]$Reason)
     $report.stages.Add([pscustomobject]@{ name = $Name; status = 'skipped'; reason = $Reason })
 }
+$stageOptions = @{
+    BuildDir = $BuildDir; ArtifactsDir = $ArtifactsDir; Runs = $Runs; Crashes = $Crashes
+    Setup = [bool]$Setup; SkipStability = [bool]$SkipStability; SkipClientSmoke = [bool]$SkipClientSmoke
+    SkipAttacks = [bool]$SkipAttacks; ConfirmDisposableVM = [bool]$ConfirmDisposableVM
+}
 $script:failed = $false
 try {
-    $smoke = @('-BuildDir', $BuildDir, '-ConfirmDisposableVM')
-    if ($Setup) { $smoke += '-Setup' }
-    if (-not $SkipClientSmoke) { $smoke += '-RequireClientSmoke' }
-    if (-not $SkipAttacks) { $smoke += '-Attacks' }
-    $smokePassed = Invoke-Stage 'smoke' (Join-Path $PSScriptRoot 'windows-smoke.ps1') $smoke
+    foreach ($stageFile in @('windows-smoke.ps1', 'windows-isolation.ps1', 'run-attack-demos.ps1', 'windows-stability.ps1')) {
+        $stagePath = Join-Path $PSScriptRoot $stageFile
+        $tokens = $null
+        $parseErrors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile($stagePath, [ref]$tokens, [ref]$parseErrors) | Out-Null
+        if ($parseErrors.Count) {
+            $details = @($parseErrors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }) -join '; '
+            throw "PowerShell syntax error in ${stageFile}: $details"
+        }
+    }
+    $smoke = Get-StageParameters -Name 'smoke' -Options $stageOptions
+    $smokePassed = Invoke-Stage -Name 'smoke' -Script (Join-Path $PSScriptRoot 'windows-smoke.ps1') -Parameters $smoke
     if (-not $smokePassed) { $script:failed = $true }
-    $isolation = @('-BuildDir', $BuildDir, '-ReportPath', (Join-Path $ArtifactsDir 'windows-isolation.json'), '-ConfirmDisposableVM')
-    if ($Crashes -gt 0 -and -not $SkipStability) { $isolation += '-CrashService' }
-    $isolationPassed = Invoke-Stage 'isolation' (Join-Path $PSScriptRoot 'windows-isolation.ps1') $isolation
+    $isolation = Get-StageParameters -Name 'isolation' -Options $stageOptions
+    $isolationPassed = Invoke-Stage -Name 'isolation' -Script (Join-Path $PSScriptRoot 'windows-isolation.ps1') -Parameters $isolation
     if (-not $isolationPassed) { $script:failed = $true }
     if (-not $SkipAttacks) {
-        $demosPassed = Invoke-Stage 'attack-demos' (Join-Path $PSScriptRoot 'run-attack-demos.ps1') @('-BuildDir', $BuildDir, '-ConfirmDisposableVM')
+        $demos = Get-StageParameters -Name 'attack-demos' -Options $stageOptions
+        $demosPassed = Invoke-Stage -Name 'attack-demos' -Script (Join-Path $PSScriptRoot 'run-attack-demos.ps1') -Parameters $demos
         if (-not $demosPassed) { $script:failed = $true }
     } else { Add-Skipped 'attack-demos' 'Explicitly skipped with -SkipAttacks.' }
     if ($LabStrict) {
-        $dynamicPassed = Invoke-Stage 'conditional-A8' (Join-Path $PSScriptRoot 'run-attack-demos.ps1') @('-BuildDir', $BuildDir, '-Cases', 'dynamic', '-ConfirmDisposableVM')
+        $dynamic = Get-StageParameters -Name 'conditional-A8' -Options $stageOptions
+        $dynamicPassed = Invoke-Stage -Name 'conditional-A8' -Script (Join-Path $PSScriptRoot 'run-attack-demos.ps1') -Parameters $dynamic
         $report.conditional += [pscustomobject]@{ case = 'A8'; status = if ($dynamicPassed) { 'passed' } else { 'failed' }; prerequisite = 'Lab strict with microsoft_only=false; unsigned EXE must be admitted.' }
         if (-not $dynamicPassed) { $script:failed = $true }
     } else {
@@ -69,9 +109,8 @@ try {
     }
     $report.conditional += [pscustomobject]@{ case = 'A9'; status = 'skipped'; prerequisite = 'Microsoft-signed host or explicit test-signing arrangement; unsigned helper is rejected before main by default strict.' }
     if (-not $SkipStability) {
-        $stability = @('-BuildDir', $BuildDir, '-Runs', [string]$Runs, '-Crashes', [string]$Crashes, '-ReportPath', (Join-Path $ArtifactsDir 'windows-stability.json'), '-ConfirmDisposableVM')
-        if ($Crashes -gt 0) { $stability += '-CrashService' }
-        $stabilityPassed = Invoke-Stage 'stability' (Join-Path $PSScriptRoot 'windows-stability.ps1') $stability
+        $stability = Get-StageParameters -Name 'stability' -Options $stageOptions
+        $stabilityPassed = Invoke-Stage -Name 'stability' -Script (Join-Path $PSScriptRoot 'windows-stability.ps1') -Parameters $stability
         if (-not $stabilityPassed) { $script:failed = $true }
     } else { Add-Skipped 'stability' 'Explicitly skipped with -SkipStability.' }
     $report.status = if ($script:failed) { 'failed' } else { 'passed' }

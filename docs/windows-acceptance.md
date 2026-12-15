@@ -41,6 +41,12 @@ GitHub Actions `windows-vs` запускает тот же скрипт в dispo
 .\scripts\windows-stability.ps1 -BuildDir .\build -Runs 500 -Crashes 200 -CrashService -ConfirmDisposableVM
 ```
 
+Путь сборки можно заменить на `-BuildDir .\build-vs` или любой другой каталог. Проверка синтаксиса PowerShell и передачи именованных параметров дочерним скриптам не требует службы/VM:
+
+```powershell
+pwsh -NoProfile -NonInteractive -File .\tests\windows_acceptance_helpers.ps1
+```
+
 ## Условные A8/A9
 
 - **A8**: `strict` по умолчанию включает `microsoft_only=true`, поэтому unsigned helper может быть отклонён до `main`. Только в лабораторной VM можно установить `microsoft_only=false` в `C:\ProgramData\Sandbox\profiles.json` для `strict`, сохранить `dynamic_code=false` и `child_policy=true`, перезапустить службу и передать `-LabStrict`. Скрипт запустит `attack_dynamic.exe` и проверит ожидаемый отказ/аварийное завершение. Не меняйте production-профиль.

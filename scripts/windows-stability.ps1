@@ -185,13 +185,13 @@ try {
             }
             if ($pid -le 0) { throw "Crash $i did not observe a running payload: $id" }
             $owned = @(Get-IdentityProcesses | Where-Object { $_.Id -eq $pid })
-            if ($owned.Count -ne 1) { throw "Crash $i: payload PID $pid was not observed under $identity" }
+            if ($owned.Count -ne 1) { throw "Crash ${i}: payload PID $pid was not observed under $identity" }
             $packageFile = Join-Path (Join-Path (Join-Path $root 'runs') $id) 'work\package-path.txt'
             $packagePath = (Get-Content $packageFile -Raw -Encoding UTF8).Trim()
             $packageRoot = Get-PackageRoot $packagePath $id
-            if (-not (Test-Path $packagePath) -or -not (Test-Path $packageRoot)) { throw "Crash $i: package folder missing: $packagePath / $packageRoot" }
+            if (-not (Test-Path $packagePath) -or -not (Test-Path $packageRoot)) { throw "Crash ${i}: package folder missing: $packagePath / $packageRoot" }
             $wfp = Get-Wfp $id
-            if ($wfp.filters -ne 8 -or $wfp.sublayers -ne 1) { throw "Crash $i: expected 8 WFP filters and 1 sublayer; got $($wfp | ConvertTo-Json -Compress)" }
+            if ($wfp.filters -ne 8 -or $wfp.sublayers -ne 1) { throw "Crash ${i}: expected 8 WFP filters and 1 sublayer; got $($wfp | ConvertTo-Json -Compress)" }
             $running = Get-Process SandboxService -ErrorAction Stop
             Stop-Process -Id $running.Id -Force
             Restart-Service

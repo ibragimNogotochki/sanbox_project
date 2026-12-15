@@ -1,0 +1,107 @@
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$scripts = Join-Path $repo 'scripts'
+$tests = Join-Path $repo 'tests'
+$paths = @(Get-ChildItem -LiteralPath $scripts -Filter '*.ps1' -File) + @(Get-ChildItem -LiteralPath $tests -Filter '*.ps1' -File)
+foreach ($path in $paths) {
+    $tokens = $null
+    $parseErrors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($path.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+    if ($parseErrors.Count) { throw "$($path.FullName): $($parseErrors | Out-String)" }
+}
+# An unbraced variable followed by a colon is a real parser error, not just a lint warning.
+$invalid = '"Crash ' + '$i' + ': payload"'
+$tokens = $null
+$parseErrors = $null
+[System.Management.Automation.Language.Parser]::ParseInput($invalid, [ref]$tokens, [ref]$parseErrors) | Out-Null
+if (-not $parseErrors.Count) { throw 'PowerShell parser did not detect an invalid variable-colon interpolation.' }
+
+$scriptPath = Join-Path $scripts 'windows-acceptance.ps1'
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+foreach ($name in @('Get-StageParameters', 'Invoke-Stage')) {
+    $function = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+    if ($null -eq $function) { throw "$name was not found in windows-acceptance.ps1" }
+    Invoke-Expression $function.Extent.Text
+}
+
+$ArtifactsDir = Join-Path ([IO.Path]::GetTempPath()) ('sandbox-acceptance-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $ArtifactsDir -Force | Out-Null
+$report = [ordered]@{ stages = [Collections.Generic.List[object]]::new() }
+$script:reports = 0
+function Write-Report { $script:reports++ }
+$mock = Join-Path $ArtifactsDir 'stage.ps1'
+$boundPath = Join-Path $ArtifactsDir 'bound.json'
+$oldBound = $env:SANDBOX_ACCEPTANCE_TEST_BOUND
+$env:SANDBOX_ACCEPTANCE_TEST_BOUND = $boundPath
+$mockContent = @'
+[CmdletBinding(PositionalBinding=$false)]
+param(
+    [string]$BuildDir,
+    [string]$ReportPath,
+    [int]$Runs,
+    [int]$Crashes,
+    [ValidateSet('dynamic')][string[]]$Cases = @(),
+    [switch]$ConfirmDisposableVM,
+    [switch]$Setup,
+    [switch]$RequireClientSmoke,
+    [switch]$Attacks,
+    [switch]$CrashService
+)
+[ordered]@{
+    BuildDir = $BuildDir; ReportPath = $ReportPath; Runs = $Runs; Crashes = $Crashes; Cases = @($Cases)
+    ConfirmDisposableVM = [bool]$ConfirmDisposableVM; Setup = [bool]$Setup; RequireClientSmoke = [bool]$RequireClientSmoke
+    Attacks = [bool]$Attacks; CrashService = [bool]$CrashService
+} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $env:SANDBOX_ACCEPTANCE_TEST_BOUND -Encoding UTF8
+'@
+Set-Content -LiteralPath $mock -Value $mockContent -Encoding UTF8
+
+try {
+    $options = @{
+        BuildDir = 'build dir with spaces'; ArtifactsDir = $ArtifactsDir; Runs = 7; Crashes = 2
+        Setup = $true; SkipStability = $false; SkipClientSmoke = $false; SkipAttacks = $false; ConfirmDisposableVM = $true
+    }
+    $stageScripts = @{
+        smoke = 'windows-smoke.ps1'; isolation = 'windows-isolation.ps1'; 'attack-demos' = 'run-attack-demos.ps1'
+        'conditional-A8' = 'run-attack-demos.ps1'; stability = 'windows-stability.ps1'
+    }
+    foreach ($stage in @('smoke', 'isolation', 'attack-demos', 'conditional-A8', 'stability')) {
+        $parameters = Get-StageParameters -Name $stage -Options $options
+        if ($parameters -isnot [hashtable]) { throw "$stage parameters are not a named splatting table" }
+        if ($parameters.BuildDir -ne $options.BuildDir -or $parameters.ConfirmDisposableVM -ne $true) { throw "$stage lost common parameters" }
+        $stageAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $stageScripts[$stage]), [ref]$tokens, [ref]$parseErrors)
+        $stageNames = @($stageAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+        foreach ($key in $parameters.Keys) {
+            if ($stageNames -notcontains $key) { throw "$stage forwards unknown parameter $key to $($stageScripts[$stage])" }
+        }
+        $ok = Invoke-Stage -Name $stage -Script $mock -Parameters $parameters
+        if (-not $ok) { throw "$stage failed: $($report.stages[-1] | ConvertTo-Json -Compress)" }
+        $bound = Get-Content -LiteralPath $boundPath -Raw | ConvertFrom-Json
+        if ($bound.BuildDir -ne $options.BuildDir -or $bound.ConfirmDisposableVM -ne $true) { throw "$stage did not bind named parameters: $($bound | ConvertTo-Json -Compress)" }
+        switch ($stage) {
+            'smoke' { if (-not $bound.Setup -or -not $bound.RequireClientSmoke -or -not $bound.Attacks) { throw 'Smoke switches were not forwarded' } }
+            'isolation' { if (-not $bound.CrashService -or $bound.ReportPath -ne (Join-Path $ArtifactsDir 'windows-isolation.json')) { throw 'Isolation parameters were not forwarded' } }
+            'attack-demos' { if ($bound.Cases.Count -ne 0) { throw 'Default attack cases were not preserved' } }
+            'conditional-A8' { if ($bound.Cases.Count -ne 1 -or $bound.Cases[0] -ne 'dynamic') { throw 'Conditional A8 case was not forwarded' } }
+            'stability' { if ($bound.Runs -ne 7 -or $bound.Crashes -ne 2 -or -not $bound.CrashService -or $bound.ReportPath -ne (Join-Path $ArtifactsDir 'windows-stability.json')) { throw 'Stability parameters were not forwarded' } }
+        }
+    }
+    $options.Setup = $false
+    $options.SkipClientSmoke = $true
+    $options.SkipAttacks = $true
+    $options.SkipStability = $true
+    $options.Crashes = 0
+    $smoke = Get-StageParameters -Name 'smoke' -Options $options
+    $isolation = Get-StageParameters -Name 'isolation' -Options $options
+    $stability = Get-StageParameters -Name 'stability' -Options $options
+    if ($smoke.ContainsKey('Setup') -or $smoke.ContainsKey('RequireClientSmoke') -or $smoke.ContainsKey('Attacks')) { throw 'Disabled smoke switches were forwarded' }
+    if ($isolation.ContainsKey('CrashService') -or $stability.ContainsKey('CrashService')) { throw 'Disabled crash switches were forwarded' }
+    if ($script:reports -ne 5) { throw "Expected five stage reports; got $script:reports" }
+    Write-Host 'Windows acceptance helper tests passed.'
+} finally {
+    if ($null -eq $oldBound) { Remove-Item Env:SANDBOX_ACCEPTANCE_TEST_BOUND -ErrorAction SilentlyContinue }
+    else { $env:SANDBOX_ACCEPTANCE_TEST_BOUND = $oldBound }
+    Remove-Item -LiteralPath $ArtifactsDir -Recurse -Force -ErrorAction SilentlyContinue
+}
