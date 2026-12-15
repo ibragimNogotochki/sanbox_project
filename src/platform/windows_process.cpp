@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
-#include <future>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -358,175 +357,6 @@ void restore_payload_environment(HANDLE process, const std::wstring &environment
     read(old, current.data(), bytes);
     if (std::memcmp(current.data(), environment.data(), bytes) != 0)
         throw Error("AppContainer environment readback mismatch");
-}
-std::future<HRESULT> profile_operation(std::wstring name, bool create) {
-    std::promise<HRESULT> promise;
-    auto future = promise.get_future();
-    std::thread([name = std::move(name), create, promise = std::move(promise)]() mutable {
-        HRESULT hr;
-        if (create) {
-            PSID sid = nullptr;
-            hr = CreateAppContainerProfile(name.c_str(), L"SandboxRunner diagnostic", L"Temporary caller-context probe",
-                                           nullptr, 0, &sid);
-            if (sid)
-                FreeSid(sid);
-        } else
-            hr = DeleteAppContainerProfile(name.c_str());
-        promise.set_value(hr);
-    }).detach();
-    return future;
-}
-std::string system_package_probes(HANDLE token, HANDLE logon, const std::wstring &name, const std::string &package,
-                                  const std::wstring &application, const std::wstring &command, const std::wstring &work,
-                                  const std::wstring &environment, SECURITY_CAPABILITIES &capabilities,
-                                  const std::array<HANDLE, 3> &handles, const std::function<void(const std::string &)> &log) {
-    log("APP_DIAGNOSTIC caller profile create start");
-    auto creation = profile_operation(name, true);
-    if (creation.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
-        log("APP_DIAGNOSTIC caller profile create timeout");
-        return "system_profile=timeout";
-    }
-    auto hr = creation.get();
-    log("APP_DIAGNOSTIC caller profile create result=" + std::to_string(static_cast<unsigned>(hr)));
-    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
-        return "system_profile=hr(" + std::to_string(static_cast<unsigned>(hr)) + ")";
-    struct Cleanup {
-        std::wstring name;
-        bool owned, finished = false;
-        std::string status = "not-created";
-        const std::function<void(const std::string &)> &log;
-        void finish() {
-            if (!owned || finished)
-                return;
-            finished = true;
-            log("APP_DIAGNOSTIC caller profile delete start");
-            auto deletion = profile_operation(name, false);
-            if (deletion.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
-                status = "timeout";
-                log("APP_DIAGNOSTIC caller profile delete timeout");
-                return;
-            }
-            auto result = deletion.get();
-            status = std::to_string(static_cast<unsigned>(result));
-            log("APP_DIAGNOSTIC caller profile delete result=" + status);
-        }
-        ~Cleanup() { finish(); }
-    } cleanup{name, SUCCEEDED(hr), false, "not-created", log};
-    auto probe = [&](HANDLE selected, bool own) {
-        AttributeList attrs;
-        attrs.init(2);
-        if (!attrs.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, const_cast<HANDLE *>(handles.data()), sizeof(handles)))
-            return std::string("attribute(") + std::to_string(GetLastError()) + ")";
-        if (!attrs.update(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)))
-            return std::string("capability(") + std::to_string(GetLastError()) + ")";
-        STARTUPINFOEXW si{};
-        si.StartupInfo.cb = sizeof(si);
-        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        si.StartupInfo.hStdInput = handles[0];
-        si.StartupInfo.hStdOutput = handles[1];
-        si.StartupInfo.hStdError = handles[2];
-        si.lpAttributeList = attrs.list;
-        auto line = command;
-        PROCESS_INFORMATION pi{};
-        auto env = const_cast<wchar_t *>(environment.data());
-        BOOL ok = own ? CreateProcessW(application.c_str(), line.data(), nullptr, nullptr, TRUE,
-                                       EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS |
-                                           CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
-                                       env, work.c_str(), &si.StartupInfo, &pi)
-                      : CreateProcessAsUserW(selected, application.c_str(), line.data(), nullptr, nullptr, TRUE,
-                                             EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS |
-                                                 CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
-                                             env, work.c_str(), &si.StartupInfo, &pi);
-        if (!ok)
-            return std::to_string(GetLastError());
-        if (!TerminateProcess(pi.hProcess, 1)) {
-            auto code = GetLastError();
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            return "terminate(" + std::to_string(code) + ")";
-        }
-        auto wait = WaitForSingleObject(pi.hProcess, 1000);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        return wait == WAIT_OBJECT_0 ? std::string("ok") : "wait(" + std::to_string(wait) + ")";
-    };
-    auto folder = package_folder(nullptr, package);
-    log("APP_DIAGNOSTIC caller folder=" + folder);
-    auto restricted = probe(token, false);
-    log("APP_DIAGNOSTIC caller restricted=" + restricted);
-    auto base = probe(logon, false);
-    log("APP_DIAGNOSTIC caller base=" + base);
-    auto own = probe(nullptr, true);
-    log("APP_DIAGNOSTIC caller process=" + own);
-    cleanup.finish();
-    return "system_profile=" + std::to_string(static_cast<unsigned>(hr)) + "; system_folder=" + folder +
-           "; system_restricted=" + restricted + "; system_base=" + base + "; system_process=" + own +
-           "; system_cleanup=" + cleanup.status;
-}
-std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &application, const std::wstring &command,
-                           const std::wstring &environment, const std::wstring &payload_environment,
-                           const std::wstring &work, const STARTUPINFOEXW &base, SECURITY_CAPABILITIES &capabilities,
-                           const std::array<HANDLE, 3> &handles, const std::wstring &package_name, const std::string &package,
-                           const std::function<void(const std::string &)> &log) {
-    auto probe = [&](const char *name, HANDLE selected, const wchar_t *directory, void *env, int mode) {
-        if (!selected)
-            return std::string(name) + "=none";
-        struct Revert {
-            bool active = false;
-            ~Revert() { if (active) RevertToSelf(); }
-        } revert;
-        if (mode == 9 || mode == 10) {
-            if (!ImpersonateLoggedOnUser(mode == 9 ? logon : token))
-                return std::string(name) + "=impersonation(" + std::to_string(GetLastError()) + ")";
-            revert.active = true;
-        }
-        STARTUPINFOEXW si = base;
-        AttributeList attrs;
-        std::wstring desktop = L"Winsta0\\default";
-        if (mode == 3 || mode == 4 || mode == 6 || mode == 7 || mode == 8) {
-            attrs.init(mode == 4 ? 1 : (mode == 8 ? 3 : 2));
-            if (!attrs.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, const_cast<HANDLE *>(handles.data()), sizeof(handles)))
-                return std::string(name) + "=attribute(" + std::to_string(GetLastError()) + ")";
-            if (mode != 4 && !attrs.update(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)))
-                return std::string(name) + "=capability(" + std::to_string(GetLastError()) + ")";
-            if (mode == 8) {
-                DWORD64 policy = 0;
-                if (!attrs.update(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &policy, sizeof(policy)))
-                    return std::string(name) + "=mitigation(" + std::to_string(GetLastError()) + ")";
-            }
-            si.lpAttributeList = attrs.list;
-        }
-        if (mode == 5 || mode == 6)
-            si.StartupInfo.lpDesktop = desktop.data();
-        auto line = command;
-        PROCESS_INFORMATION pi{};
-        if (CreateProcessAsUserW(selected, application.c_str(), line.data(), nullptr, nullptr, TRUE,
-                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS |
-                                     CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
-                                 env, directory, &si.StartupInfo, &pi)) {
-            TerminateProcess(pi.hProcess, 1);
-            WaitForSingleObject(pi.hProcess, 5000);
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            return std::string(name) + "=ok";
-        }
-        return std::string(name) + "=" + std::to_string(GetLastError());
-    };
-    auto env = const_cast<wchar_t *>(environment.data());
-    return "; probes=[" + probe("cwd", token, nullptr, env, 0) + "; " +
-           probe("env", token, work.c_str(), nullptr, 1) + "; " +
-           probe("base", logon, work.c_str(), env, 2) + "; " +
-           probe("minimal", token, work.c_str(), env, 3) + "; " +
-           probe("no_package", token, work.c_str(), env, 4) + "; " +
-           probe("desktop", token, work.c_str(), env, 5) + "; " +
-           probe("minimal_desktop", token, work.c_str(), env, 6) + "; " +
-           probe("base_minimal", logon, work.c_str(), env, 7) + "; " +
-           probe("zero_mitigation", token, work.c_str(), env, 8) + "; " +
-           probe("custom_local", token, work.c_str(), const_cast<wchar_t *>(payload_environment.data()), 3) + "; " +
-           probe("impersonate", token, work.c_str(), env, 9) + "; " +
-           probe("impersonate_restricted", token, work.c_str(), env, 10) + "; " +
-           system_package_probes(token, logon, package_name, package, application, command, work, environment,
-                                 capabilities, handles, log) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
     DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |
@@ -918,32 +748,8 @@ void launch_native(const LaunchContext &context, RunResult &result) {
             win32k = false;
             continue;
         }
-        if (last == ERROR_FILE_NOT_FOUND) {
-            // Some AppContainer hosts resolve the module from the quoted command line rather than
-            // lpApplicationName. The command line still starts with the exact validated image path.
-            command = windows_command_line(executable, context.arguments);
-            if (CreateProcessAsUserW(token.get(), nullptr, command.data(), nullptr, nullptr, TRUE,
-                                     EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS |
-                                         CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
-                                     environment.data(), work.c_str(), &si.StartupInfo, &pi)) {
-                process.reset(pi.hProcess);
-                thread.reset(pi.hThread);
-                process_guard.handle = pi.hProcess;
-                break;
-            }
-            auto fallback = GetLastError();
-            if (fallback != last)
-                optional(result, "CreateProcessAsUser command-line module fallback", fallback);
-        }
-        std::string probes;
-        if (last == ERROR_FILE_NOT_FOUND && std::filesystem::path(application).filename() == L"cmd.exe") {
-            command = windows_command_line(executable, context.arguments);
-            probes = launch_probes(token.get(), state.logon(), application, command, environment, payload_environment,
-                                   work, si, capabilities, handles, L"SandboxRunner-" + wide_from_utf8(context.run_id),
-                                   state.package_sid(), context.log);
-        }
         throw Error(launch_failure(last, token.get(), state.logon(), identity, group, state.package_sid(), executable, work) +
-                    "; local_appdata=" + utf8_from_wide(local_appdata) + probes);
+                    "; local_appdata=" + utf8_from_wide(local_appdata));
     }
     if (!process.get())
         throw Error(launch_failure(last ? last : ERROR_NOT_SUPPORTED, token.get(), state.logon(), identity, group,

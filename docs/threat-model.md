@@ -23,7 +23,7 @@
 - CPU/wall/memory: Job limits, CPU hard cap, watchdog, 90% notification, commit-status mapping.
 - Зомби после падения контроллера: `KILL_ON_JOB_CLOSE`; при штатной остановке службы все активные запуски отменяются.
 - TOCTOU пути: `GetFinalPathNameByHandle`, запрет `..`, UNC/device/ADS/reparse; пользовательский EXE копируется в per-run work, образ read-only Medium IL.
-- Состояние: отдельный AppContainer и `HKCU`/known folders для каждого UUID; package SID проверяется до ResumeThread; маркер, профиль и каталог удаляются после запуска или при старте службы после аварии.
+- Состояние: отдельный AppContainer и `HKCU`/known folders для каждого UUID; package SID проверяется до ResumeThread; маркер, каталог и регистрации package для sandbox-учётки и вызывающей службы удаляются после запуска или при старте службы после аварии.
 - Сеть: динамические WFP block-фильтры IPv4/IPv6 по package SID для ALE connect/receive/listen/resource assignment; нет сетевых capabilities. Ошибка установки/проверки WFP запрещает запуск payload.
 
 ## Наблюдение попыток

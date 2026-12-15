@@ -53,6 +53,30 @@ bool missing_profile(HRESULT hr) {
     return hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) ||
            hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_NO_SUCH_PACKAGE);
 }
+void delete_profile(const std::wstring &name);
+void create_profile(const std::wstring &name, const std::string &expected) {
+    PSID created = nullptr;
+    auto hr = CreateAppContainerProfile(name.c_str(), L"SandboxRunner per-run state", L"Disposable SandboxRunner run",
+                                        nullptr, 0, &created);
+    if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
+        // Never reuse a profile, including when a caller explicitly reuses a UUID after a crash.
+        if (created) {
+            FreeSid(created);
+            created = nullptr;
+        }
+        delete_profile(name);
+        hr = CreateAppContainerProfile(name.c_str(), L"SandboxRunner per-run state", L"Disposable SandboxRunner run",
+                                       nullptr, 0, &created);
+    }
+    struct SidGuard {
+        PSID sid;
+        ~SidGuard() { if (sid) FreeSid(sid); }
+    } guard{created};
+    if (FAILED(hr))
+        throw Error(hresult_error("CreateAppContainerProfile", hr));
+    if (!created || sid_string(created) != expected)
+        throw Error("AppContainer SID does not match the run ID");
+}
 void delete_profile(const std::wstring &name) {
     HRESULT hr = E_FAIL;
     for (int attempt = 0; attempt < 8; ++attempt) {
@@ -66,6 +90,22 @@ void delete_profile(const std::wstring &name) {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     throw Error(hresult_error("DeleteAppContainerProfile", hr));
+}
+std::string process_user_sid() {
+    Handle token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.address()))
+        win_check(false, "OpenProcessToken AppContainer caller");
+    DWORD size = 0;
+    GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
+    if (!size)
+        win_check(false, "GetTokenInformation AppContainer caller size");
+    std::vector<unsigned char> data(size);
+    if (!GetTokenInformation(token.get(), TokenUser, data.data(), size, &size))
+        win_check(false, "GetTokenInformation AppContainer caller");
+    return sid_string(reinterpret_cast<TOKEN_USER *>(data.data())->User.Sid);
+}
+bool caller_distinct(const std::string &identity) {
+    return process_user_sid() != account_sid(identity);
 }
 class Impersonation {
   public:
@@ -121,36 +161,7 @@ class IdentitySession {
     }
     void create(const std::wstring &name, const std::string &expected) {
         Impersonation impersonation(token_.get());
-        PSID created = nullptr;
-        auto hr = CreateAppContainerProfile(name.c_str(), L"SandboxRunner per-run state", L"Disposable SandboxRunner run",
-                                            nullptr, 0, &created);
-        if (hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) {
-            // Never reuse a profile, including when a caller explicitly reuses a UUID after a crash.
-            if (created) {
-                FreeSid(created);
-                created = nullptr;
-            }
-            delete_profile(name);
-            hr = CreateAppContainerProfile(name.c_str(), L"SandboxRunner per-run state", L"Disposable SandboxRunner run",
-                                           nullptr, 0, &created);
-        }
-        if (FAILED(hr)) {
-            if (created)
-                FreeSid(created);
-            impersonation.restore();
-            throw Error(hresult_error("CreateAppContainerProfile", hr));
-        }
-        struct SidGuard {
-            PSID sid;
-            ~SidGuard() {
-                if (sid)
-                    FreeSid(sid);
-            }
-        } guard{created};
-        if (!created || sid_string(created) != expected) {
-            impersonation.restore();
-            throw Error("AppContainer SID does not match the run ID");
-        }
+        create_profile(name, expected);
         impersonation.restore();
     }
     void unload() {
@@ -177,6 +188,25 @@ class IdentitySession {
     PROFILEINFOW profile_{};
     bool loaded_ = false;
 };
+void remove_profiles(IdentitySession &session, const std::wstring &name, bool caller) {
+    std::string error;
+    try {
+        session.remove(name);
+    } catch (const std::exception &e) {
+        error = e.what();
+    }
+    if (caller) {
+        try {
+            delete_profile(name);
+        } catch (const std::exception &e) {
+            if (!error.empty())
+                error += "; ";
+            error += e.what();
+        }
+    }
+    if (!error.empty())
+        throw Error(error);
+}
 class RunMutex {
   public:
     RunMutex(const std::string &identity, const std::string &run_id) {
@@ -298,21 +328,32 @@ struct RunState::Impl {
             throw Error("run state is already active for this UUID");
         secure_state_directory(identity);
         session = std::make_unique<IdentitySession>(identity);
+        caller = caller_distinct(identity);
         bool stale = marker_exists(marker);
         if (stale)
-            session->remove(name);
+            remove_profiles(*session, name, caller);
         create_marker(marker);
         marked = true;
         session->create(name, sid);
         created = true;
+        if (caller) {
+            // CreateProcessAsUser resolves the AppContainer registration in the caller's user context,
+            // even when hToken belongs to the dedicated account. Register the same SID for both users.
+            try {
+                create_profile(name, sid);
+            } catch (const std::exception &e) {
+                throw Error(std::string("caller AppContainer registration: ") + e.what());
+            }
+            caller_created = true;
+        }
     }
     void cleanup() {
         if (!mutex || !mutex->owned())
             return;
         std::string error;
-        if (session && (marked || created)) {
+        if (session && (marked || created || caller_created)) {
             try {
-                session->remove(name);
+                remove_profiles(*session, name, caller);
             } catch (const std::exception &e) {
                 error = e.what();
             }
@@ -348,6 +389,8 @@ struct RunState::Impl {
     std::unique_ptr<IdentitySession> session;
     bool marked = false;
     bool created = false;
+    bool caller = false;
+    bool caller_created = false;
 };
 RunState::RunState(const RunnerConfig &config, const std::string &run_id, RunResult &result)
     : impl_(std::make_unique<Impl>(config, run_id)), result_(result) {
@@ -391,7 +434,7 @@ bool cleanup_run_state(const RunnerConfig &config, const std::string &run_id) {
     if (!mutex.owned())
         return false;
     IdentitySession session(config.identity);
-    session.remove(package_name(run_id));
+    remove_profiles(session, package_name(run_id), caller_distinct(config.identity));
     session.unload();
     remove_marker(marker);
     return true;
@@ -415,11 +458,12 @@ void cleanup_stale_run_state(const RunnerConfig &config) {
     if (ids.empty())
         return;
     IdentitySession session(config.identity);
+    auto caller = caller_distinct(config.identity);
     for (const auto &id : ids) {
         RunMutex mutex(config.identity, id);
         if (!mutex.owned())
             continue;
-        session.remove(package_name(id));
+        remove_profiles(session, package_name(id), caller);
         remove_marker(state_marker(config.identity, id));
     }
     session.unload();
