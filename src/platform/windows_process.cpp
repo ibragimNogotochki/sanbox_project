@@ -139,6 +139,29 @@ std::string principal_mask(const std::wstring &path, const std::string &sid) {
     }
     return std::to_string(mask);
 }
+std::string object_label(const std::wstring &path) {
+    PACL sacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    auto writable = path;
+    auto code = GetNamedSecurityInfoW(writable.data(), SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION,
+                                      nullptr, nullptr, nullptr, &sacl, &descriptor);
+    if (code != ERROR_SUCCESS)
+        return "error(" + std::to_string(code) + ")";
+    LocalMemory memory(descriptor);
+    if (!sacl)
+        return "none";
+    for (DWORD index = 0; index < sacl->AceCount; ++index) {
+        void *raw = nullptr;
+        if (!GetAce(sacl, index, &raw))
+            continue;
+        auto header = static_cast<ACE_HEADER *>(raw);
+        if (header->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE)
+            continue;
+        auto ace = static_cast<SYSTEM_MANDATORY_LABEL_ACE *>(raw);
+        return sid_string(&ace->SidStart) + "/" + std::to_string(ace->Mask);
+    }
+    return "none";
+}
 std::string token_path_access(HANDLE token, const std::wstring &path, DWORD access, bool directory) {
     auto attributes = GetFileAttributesW(path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES)
@@ -167,7 +190,7 @@ std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::st
             if (status != "ok") {
                 parent_status = "; ancestor=" + path_string(parent) + " [" + status + "; identity_mask=" +
                                 principal_mask(parent.wstring(), identity) + "; package_mask=" +
-                                principal_mask(parent.wstring(), package) + "]";
+                                principal_mask(parent.wstring(), package) + "; label=" + object_label(parent.wstring()) + "]";
                 break;
             }
             parent = parent.parent_path();
@@ -177,7 +200,8 @@ std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::st
     return process_error("CreateProcessAsUser", code) + "; image=" + executable + " [" +
            token_path_access(token, image, FILE_READ_DATA | FILE_EXECUTE, false) + "]; work=" + utf8_from_wide(work) +
            " [traverse=" + traverse + "; list=" + list + "; logon=" + logon_status + "; identity_mask=" +
-           principal_mask(work, identity) + "; package_mask=" + principal_mask(work, package) + "]" + parent_status +
+           principal_mask(work, identity) + "; package_mask=" + principal_mask(work, package) + "; label=" +
+           object_label(work) + "]" + parent_status +
            "; token=[" + token_summary(token, identity) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
