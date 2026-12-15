@@ -100,10 +100,23 @@ std::string token_path_access(HANDLE token, const std::wstring &path, DWORD acce
 }
 std::string launch_failure(DWORD code, HANDLE token, const std::string &executable, const std::wstring &work) {
     auto image = wide_from_utf8(executable);
+    auto traverse = token_path_access(token, work, FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true);
+    auto list = token_path_access(token, work, FILE_LIST_DIRECTORY, true);
+    std::string parent_status;
+    if (traverse != "ok") {
+        auto parent = std::filesystem::path(work).parent_path();
+        while (parent.has_parent_path() && parent != parent.parent_path()) {
+            auto status = token_path_access(token, parent.wstring(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true);
+            if (status != "ok") {
+                parent_status = "; ancestor=" + path_string(parent) + " [" + status + "]";
+                break;
+            }
+            parent = parent.parent_path();
+        }
+    }
     return process_error("CreateProcessAsUser", code) + "; image=" + executable + " [" +
            token_path_access(token, image, FILE_READ_DATA | FILE_EXECUTE, false) + "]; work=" + utf8_from_wide(work) +
-           " [traverse=" + token_path_access(token, work, FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true) +
-           "; list=" + token_path_access(token, work, FILE_LIST_DIRECTORY, true) + "]";
+           " [traverse=" + traverse + "; list=" + list + "]" + parent_status;
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
     DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |

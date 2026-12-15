@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include <utility>
 
 #include <lm.h>
 
@@ -170,10 +171,12 @@ void grant_run_traversal(const std::filesystem::path &path, const std::string &i
     LocalMemory memory(descriptor);
     if (!dacl) // A null DACL already allows traversal; never replace it with a restrictive DACL.
         return;
-    std::vector<std::vector<unsigned char>> principals;
+    std::vector<std::pair<std::vector<unsigned char>, DWORD>> principals;
     principals.reserve(2);
-    principals.push_back(sid_bytes(account_sid(identity)));
-    principals.push_back(sid_bytes("S-1-15-2-1")); // ALL APPLICATION PACKAGES; traverse only, no listing/inheritance.
+    // CreateProcessAsUser opens the working directory as the base identity. Grant standard RX
+    // (including directory listing), but no write access; package-specific ACLs still isolate runs.
+    principals.emplace_back(sid_bytes(account_sid(identity)), 0x1200a9);
+    principals.emplace_back(sid_bytes("S-1-15-2-1"), 0x1000a0); // ALL APPLICATION PACKAGES: traverse only.
     std::vector<EXPLICIT_ACCESSW> entries;
     for (auto &principal : principals) {
         bool present = false;
@@ -185,19 +188,19 @@ void grant_run_traversal(const std::filesystem::path &path, const std::string &i
             if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || (header->AceFlags & INHERIT_ONLY_ACE))
                 continue;
             auto ace = static_cast<ACCESS_ALLOWED_ACE *>(raw);
-            if ((ace->Mask & 0x1000a0) == 0x1000a0 && EqualSid(&ace->SidStart, principal.data())) {
+            if ((ace->Mask & principal.second) == principal.second && EqualSid(&ace->SidStart, principal.first.data())) {
                 present = true;
                 break;
             }
         }
         if (!present) {
             EXPLICIT_ACCESSW entry{};
-            entry.grfAccessPermissions = 0x1000a0;
+            entry.grfAccessPermissions = principal.second;
             entry.grfAccessMode = GRANT_ACCESS;
             entry.grfInheritance = NO_INHERITANCE;
             entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
             entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
-            entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(principal.data());
+            entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(principal.first.data());
             entries.push_back(entry);
         }
     }
@@ -302,9 +305,9 @@ void prepare_run_directory(const std::filesystem::path &root, const std::string 
         if (separate_identity) {
             grant_run_traversal(path_from_utf8(service_data_root()), identity);
             grant_run_traversal(root.parent_path(), identity);
-            // CreateProcessAsUser also checks the base token's access to the image and its ancestors.
-            // The account gets traversal only; all state files remain package-SID-only.
-            identity_traversal = L"(A;;0x1000a0;;;" + wide_from_utf8(account_sid(identity)) + L")";
+            // CreateProcessAsUser opens the directory and image as the base token. RX is read-only;
+            // package-specific ACLs still govern run state and prevent cross-run access.
+            identity_traversal = L"(A;;0x1200a9;;;" + wide_from_utf8(account_sid(identity)) + L")";
         }
         auto root_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" + wide_from_utf8(package) +
                                L")" + identity_traversal + L"S:(ML;OICI;NW;;;LW)";

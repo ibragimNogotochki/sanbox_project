@@ -162,7 +162,7 @@ void create_data_dirs(const std::string &sid) {
     std::filesystem::create_directories(root, ec);
     if (ec)
         throw Error("cannot create service data root: " + ec.message());
-    secure_named_object(root.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1000a0;;;" +
+    secure_named_object(root.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" +
                                            wide_from_utf8(sid) + L")(A;;0x1000a0;;;S-1-15-2-1)");
     for (const auto *name : {L"runs", L"payloads", L"profile", L"state"}) {
         auto path = root / name;
@@ -170,7 +170,7 @@ void create_data_dirs(const std::string &sid) {
         if (ec)
             throw Error("cannot create service data directory: " + ec.message());
         if (std::wstring(name) == L"runs")
-            secure_named_object(path.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1000a0;;;" +
+            secure_named_object(path.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" +
                                                    wide_from_utf8(sid) + L")(A;;0x1000a0;;;S-1-15-2-1)");
         else
             secure_named_object(path.wstring(), security_descriptor_admin());
