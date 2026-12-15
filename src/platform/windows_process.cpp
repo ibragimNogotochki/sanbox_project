@@ -83,6 +83,62 @@ void warn(RunResult &result, const std::string &message) {
 void optional(RunResult &result, const std::string &name, DWORD code) {
     warn(result, name + " not applied: " + std::to_string(code));
 }
+std::vector<unsigned char> token_information(HANDLE token, TOKEN_INFORMATION_CLASS type) {
+    DWORD size = 0;
+    GetTokenInformation(token, type, nullptr, 0, &size);
+    if (!size)
+        return {};
+    std::vector<unsigned char> data(size);
+    if (!GetTokenInformation(token, type, data.data(), size, &size))
+        return {};
+    return data;
+}
+std::string token_summary(HANDLE token, const std::string &identity) {
+    auto user = token_information(token, TokenUser);
+    auto restricted = token_information(token, TokenRestrictedSids);
+    auto level = token_information(token, TokenIntegrityLevel);
+    std::string result;
+    if (!user.empty())
+        result += "user=" + sid_string(reinterpret_cast<TOKEN_USER *>(user.data())->User.Sid);
+    if (!level.empty())
+        result += "; il=" + sid_string(reinterpret_cast<TOKEN_MANDATORY_LABEL *>(level.data())->Label.Sid);
+    if (!restricted.empty()) {
+        auto groups = reinterpret_cast<TOKEN_GROUPS *>(restricted.data());
+        auto expected = sid_bytes(identity);
+        bool found = false;
+        for (DWORD i = 0; i < groups->GroupCount; ++i)
+            if (EqualSid(groups->Groups[i].Sid, expected.data()))
+                found = true;
+        result += found ? "; identity_restricted=yes" : "; identity_restricted=no";
+    }
+    return result.empty() ? "unavailable" : result;
+}
+std::string principal_mask(const std::wstring &path, const std::string &sid) {
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    auto writable = path;
+    auto code = GetNamedSecurityInfoW(writable.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl,
+                                      nullptr, &descriptor);
+    if (code != ERROR_SUCCESS)
+        return "error(" + std::to_string(code) + ")";
+    LocalMemory memory(descriptor);
+    if (!dacl)
+        return "null";
+    auto principal = sid_bytes(sid);
+    DWORD mask = 0;
+    for (DWORD index = 0; index < dacl->AceCount; ++index) {
+        void *raw = nullptr;
+        if (!GetAce(dacl, index, &raw))
+            continue;
+        auto header = static_cast<ACE_HEADER *>(raw);
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || (header->AceFlags & INHERIT_ONLY_ACE))
+            continue;
+        auto ace = static_cast<ACCESS_ALLOWED_ACE *>(raw);
+        if (EqualSid(&ace->SidStart, principal.data()))
+            mask |= ace->Mask;
+    }
+    return std::to_string(mask);
+}
 std::string token_path_access(HANDLE token, const std::wstring &path, DWORD access, bool directory) {
     auto attributes = GetFileAttributesW(path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES)
@@ -98,7 +154,8 @@ std::string token_path_access(HANDLE token, const std::wstring &path, DWORD acce
         return "ok";
     return "denied(" + std::to_string(GetLastError()) + ")";
 }
-std::string launch_failure(DWORD code, HANDLE token, const std::string &executable, const std::wstring &work) {
+std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::string &identity,
+                            const std::string &package, const std::string &executable, const std::wstring &work) {
     auto image = wide_from_utf8(executable);
     auto traverse = token_path_access(token, work, FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true);
     auto list = token_path_access(token, work, FILE_LIST_DIRECTORY, true);
@@ -108,15 +165,20 @@ std::string launch_failure(DWORD code, HANDLE token, const std::string &executab
         while (parent.has_parent_path() && parent != parent.parent_path()) {
             auto status = token_path_access(token, parent.wstring(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true);
             if (status != "ok") {
-                parent_status = "; ancestor=" + path_string(parent) + " [" + status + "]";
+                parent_status = "; ancestor=" + path_string(parent) + " [" + status + "; identity_mask=" +
+                                principal_mask(parent.wstring(), identity) + "; package_mask=" +
+                                principal_mask(parent.wstring(), package) + "]";
                 break;
             }
             parent = parent.parent_path();
         }
     }
+    auto logon_status = logon ? token_path_access(logon, work, FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true) : "none";
     return process_error("CreateProcessAsUser", code) + "; image=" + executable + " [" +
            token_path_access(token, image, FILE_READ_DATA | FILE_EXECUTE, false) + "]; work=" + utf8_from_wide(work) +
-           " [traverse=" + traverse + "; list=" + list + "]" + parent_status;
+           " [traverse=" + traverse + "; list=" + list + "; logon=" + logon_status + "; identity_mask=" +
+           principal_mask(work, identity) + "; package_mask=" + principal_mask(work, package) + "]" + parent_status +
+           "; token=[" + token_summary(token, identity) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
     DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |
@@ -395,8 +457,8 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     auto token = restricted_token(context.config, state.logon());
     enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
     enable_privilege(SE_INCREASE_QUOTA_NAME);
-    auto executable = copy_payload(context.command, context.run_root / L"work", account_sid(context.config.identity),
-                                   state.package_sid());
+    auto identity = account_sid(context.config.identity);
+    auto executable = copy_payload(context.command, context.run_root / L"work", identity, state.package_sid());
     auto command = windows_command_line(executable, context.arguments);
     auto environment = environment_block(context, context.config.require_identity && !context.config.allow_system_token
                                                       ? context.config.identity
@@ -522,11 +584,11 @@ void launch_native(const LaunchContext &context, RunResult &result) {
             if (fallback != last)
                 optional(result, "CreateProcessAsUser command-line module fallback", fallback);
         }
-        throw Error(launch_failure(last, token.get(), executable, work));
+        throw Error(launch_failure(last, token.get(), state.logon(), identity, state.package_sid(), executable, work));
     }
     if (!process.get())
-        throw Error(launch_failure(last ? last : ERROR_NOT_SUPPORTED, token.get(), executable,
-                                    (context.run_root / L"work").wstring()));
+        throw Error(launch_failure(last ? last : ERROR_NOT_SUPPORTED, token.get(), state.logon(), identity,
+                                    state.package_sid(), executable, (context.run_root / L"work").wstring()));
     BOOL in_job = FALSE;
     if (!IsProcessInJob(process.get(), job.get(), &in_job))
         win_check(false, "IsProcessInJob");
