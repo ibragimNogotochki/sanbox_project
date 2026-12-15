@@ -213,12 +213,24 @@ StatePaths paths(const Folder &known) {
                                  " LOCALAPPDATA=" + narrow(localappdata.wstring()));
     return {work, tmp, profile, appdata, localappdata, std::filesystem::path(known.path)};
 }
+struct RegistryKey {
+    HKEY handle = nullptr;
+    ~RegistryKey() { if (handle) RegCloseKey(handle); }
+};
+HKEY registry_root(REGSAM access) {
+    HKEY root = nullptr;
+    auto hr = GetAppContainerRegistryLocation(access, &root);
+    if (FAILED(hr) || !root)
+        throw std::runtime_error("GetAppContainerRegistryLocation failed: " + std::to_string(static_cast<unsigned>(hr)));
+    return root;
+}
 void write_registry(const std::string &marker) {
+    RegistryKey root{registry_root(KEY_READ | KEY_WRITE)};
     HKEY key = nullptr;
-    auto code = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\SandboxRunnerAcceptance", 0, nullptr, 0,
+    auto code = RegCreateKeyExW(root.handle, L"SandboxRunnerAcceptance", 0, nullptr, 0,
                                 KEY_READ | KEY_WRITE, nullptr, &key, nullptr);
     if (code != ERROR_SUCCESS)
-        throw std::runtime_error("RegCreateKeyEx HKCU failed: " + std::to_string(code));
+        throw std::runtime_error("RegCreateKeyEx AppContainer registry failed: " + std::to_string(code));
     auto value = wide(marker);
     code = RegSetValueExW(key, L"marker", 0, REG_SZ, reinterpret_cast<const BYTE *>(value.c_str()),
                           static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
@@ -231,15 +243,16 @@ void write_registry(const std::string &marker) {
     }
     RegCloseKey(key);
     if (code != ERROR_SUCCESS)
-        throw std::runtime_error("HKCU marker readback failed: " + std::to_string(code));
+        throw std::runtime_error("AppContainer registry marker readback failed: " + std::to_string(code));
 }
 bool registry_present() {
+    RegistryKey root{registry_root(KEY_READ)};
     HKEY key = nullptr;
-    auto code = RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\SandboxRunnerAcceptance", 0, KEY_READ, &key);
+    auto code = RegOpenKeyExW(root.handle, L"SandboxRunnerAcceptance", 0, KEY_READ, &key);
     if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)
         return false;
     if (code != ERROR_SUCCESS)
-        throw std::runtime_error("RegOpenKeyEx HKCU failed: " + std::to_string(code));
+        throw std::runtime_error("RegOpenKeyEx AppContainer registry failed: " + std::to_string(code));
     wchar_t value[128]{};
     DWORD size = sizeof(value), type = 0;
     code = RegQueryValueExW(key, L"marker", nullptr, &type, reinterpret_cast<LPBYTE>(value), &size);
@@ -247,7 +260,7 @@ bool registry_present() {
     if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND)
         return false;
     if (code != ERROR_SUCCESS)
-        throw std::runtime_error("RegQueryValueEx HKCU failed: " + std::to_string(code));
+        throw std::runtime_error("RegQueryValueEx AppContainer registry failed: " + std::to_string(code));
     return type == REG_SZ;
 }
 int state(int argc, char **argv, bool write, bool hold) {
