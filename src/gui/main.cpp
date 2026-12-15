@@ -676,7 +676,7 @@ class App {
         button(IdOperationJson, L"JSON операции");
         button(IdOperationExport, L"Экспорт операции…");
         label(IdBanner,
-              L"Важно: GUI — только контроллер. Payload должен быть консольным; сеть не изолирована автоматически. "
+              L"Важно: GUI — только контроллер. Payload должен быть консольным; сеть блокируется WFP. "
               L"Тесты — только в VM со снапшотом.",
               SS_LEFT | SS_NOPREFIX);
         add(IdRunGroup, L"BUTTON", L"Запуск", BS_GROUPBOX);

@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <utility>
@@ -96,14 +97,47 @@ std::vector<unsigned char> sid_bytes(const std::string &sid);
 std::string account_sid(const std::string &name);
 std::string client_group_sid();
 void secure_named_object(const std::wstring &path, const std::wstring &sddl, bool file = false);
-std::wstring security_descriptor(const std::string &sid, bool pipe, bool directory, bool traverse_only = false);
+std::wstring security_descriptor(const std::string &sid, bool pipe, bool directory, bool traverse_only = false,
+                                  const std::string &package = "");
 std::wstring security_descriptor_admin();
+void grant_run_traversal(const std::filesystem::path &path, const std::string &identity);
 std::wstring environment_block(const LaunchContext &context, const std::string &identity);
 std::wstring windows_command_line(const std::string &executable, const std::vector<std::string> &args);
-std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid);
-Handle restricted_token(const RunnerConfig &config);
+std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid,
+                          const std::string &package = "");
+Handle identity_logon(const std::string &name);
+Handle restricted_token(const RunnerConfig &config, HANDLE logon = nullptr);
 bool is_system();
 void verify_low_integrity(HANDLE token);
+std::string run_package_sid(const std::string &run_id);
+void verify_appcontainer(HANDLE token, const std::string &package);
+class RunState {
+  public:
+    RunState(const RunnerConfig &config, const std::string &run_id, RunResult &result);
+    ~RunState();
+    RunState(const RunState &) = delete;
+    RunState &operator=(const RunState &) = delete;
+    HANDLE logon() const;
+    const std::string &package_sid() const;
+    PSID package() const;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    RunResult &result_;
+};
+class NetworkPolicy {
+  public:
+    NetworkPolicy(const std::string &run_id, const std::string &package, RunResult &result);
+    ~NetworkPolicy();
+    NetworkPolicy(const NetworkPolicy &) = delete;
+    NetworkPolicy &operator=(const NetworkPolicy &) = delete;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    RunResult &result_;
+};
 class SecurityTraceSubscription {
   public:
     SecurityTraceSubscription(DWORD pid, const Profile &profile, bool win32k, RunResult &result);

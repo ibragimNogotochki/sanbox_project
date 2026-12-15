@@ -2,7 +2,7 @@
 
 Реализация курсового проекта по [`sandbox-plan.md`](sandbox-plan.md). Целевая платформа — **Windows 10 1809+ / 11 / Server 2019+, x64**. В репозитории есть Windows-служба `SandboxService.exe`, CLI `sandboxctl.exe`, нативный графический контроллер `sandboxgui.exe`, разделяемая библиотека `sandbox.dll` с `ISandboxRunner`, профили `strict`, `jit-friendly`, `debug`, протокол named pipe и тесты. Linux-сборка предназначена только для разработки: она запускает обычные процессы и **не обеспечивает изоляцию**.
 
-> Не запускайте недоверенный код на рабочей машине. Для Windows-тестов используйте одноразовую VM со снапшотом. Сеть payload не изолирована автоматически; для сетевого запрета используйте внешний firewall/VM. Это не защита от kernel/driver exploits, GUI/Win32k и целевого APT.
+> Не запускайте недоверенный код на рабочей машине. Для Windows-тестов используйте одноразовую VM со снапшотом. На Windows каждый запуск получает отдельный AppContainer и динамическую WFP-политику сети; внешний firewall не требуется. Это не защита от kernel/driver exploits, GUI/Win32k и целевого APT.
 
 ## Сборка
 
@@ -63,7 +63,7 @@ ctest --test-dir build --output-on-failure
 ./build/sandboxctl --local --json run --profile jit-friendly -- /bin/echo 'hello sandbox'
 ```
 
-`ctest` на Linux запускает unit-тесты, тесты модели GUI и интеграционные тесты. В Windows matrix jobs CTest пропускает интеграционный тест без `SANDBOX_INTEGRATION=1`; отдельный Windows/Visual Studio job запускает службу и базовый smoke с интеграционными payload в одноразовой hosted VM. Для локальной полной проверки также нужна VM с установленной службой.
+`ctest` на Linux запускает unit-тесты, тесты модели GUI и интеграционные тесты. В Windows matrix jobs CTest пропускает интеграционный тест без `SANDBOX_INTEGRATION=1`; отдельный Windows/Visual Studio job запускает службу и полную автоматическую приёмку в одноразовой hosted VM. Для локальной полной проверки также нужна VM с установленной службой.
 
 ## Установка Windows-службы
 
@@ -76,7 +76,7 @@ ctest --test-dir build --output-on-failure
 .\build\Release\sandboxctl.exe ping
 ```
 
-`--setup` создаёт локальную учётную запись `sbx_user`, группу `SandboxRunnerClients`, каталог `C:\ProgramData\Sandbox`, защищённый DPAPI-секрет и права batch-logon. Пароль генерируется случайно, не выводится и не хранится в репозитории. Учётной записи запрещены интерактивный, RDP и сетевой вход; запуск использует `LOGON32_LOGON_BATCH`, поскольку интерактивный вход запрещён. Настройка идемпотентна; существующая учётка без секрета не сбрасывается автоматически.
+`--setup` создаёт локальную учётную запись `sbx_user`, группу `SandboxRunnerClients`, каталог `C:\ProgramData\Sandbox`, защищённый DPAPI-секрет и права batch-logon. Пароль генерируется случайно, не выводится и не хранится в репозитории. Учётной записи запрещены интерактивный, RDP и сетевой вход; запуск использует `LOGON32_LOGON_BATCH`, поскольку интерактивный вход запрещён. Настройка идемпотентна; существующая учётка без секрета не сбрасывается автоматически. `--install` устанавливает зависимости `BFE` и `ProfSvc`; при обновлении уже работающей службы сначала выполните `--stop`, затем `--install`/`--start`.
 
 Обычный пользователь может работать с CLI и GUI без админ-прав, если администратор добавил его в локальную группу:
 
@@ -181,12 +181,12 @@ CMake: `find_package(SandboxRunner CONFIG REQUIRED)` и `target_link_libraries(a
 - [Пояснительная записка (DOCX)](docs/poyasnitelnaya-zapiska.docx)
 - [Матрица атак A1–A20](tests/attacks/expectations.json)
 - [Отдельные атакующие программы и запуск в VM](docs/threat-model.md#attack-demos)
-- [Windows smoke/VM-скрипт](scripts/windows-smoke.ps1), [Hyper-V checkpoint](scripts/hyperv-snapshot.ps1), [опциональный firewall](scripts/configure-firewall.ps1), [нагрузка/краши](scripts/windows-stability.ps1)
+- [Windows-приёмка: состояние, сеть, 500 запусков и 200 аварий](docs/windows-acceptance.md), [единый скрипт](scripts/windows-acceptance.ps1), [Hyper-V checkpoint](scripts/hyperv-snapshot.ps1), [нагрузка/краши](scripts/windows-stability.ps1)
 
 Пример VM-проверки (после сборки, от администратора):
 
 ```powershell
-.\scripts\windows-smoke.ps1 -Setup -Attacks -ConfirmDisposableVM
+.\scripts\windows-acceptance.ps1 -BuildDir .\build -Setup -ConfirmDisposableVM
 ```
 
 Отдельные атакующие EXE (файлы, реестр, процессы, привилегии, вывод, CPU и динамический код) можно запустить из VM:
@@ -199,4 +199,4 @@ CMake: `find_package(SandboxRunner CONFIG REQUIRED)` и `target_link_libraries(a
 
 `--setup`/`--install`/`--start` можно заменить командами `sandboxctl setup|install|start`. Для удаления службы: `SandboxService.exe --stop`, затем `SandboxService.exe --uninstall`. Учётка и DPAPI-секрет не удаляются автоматически; удаляйте их вручную только если уверены, что они принадлежат этой установке.
 
-Известные ограничения: сеть не блокируется автоматически; `HKCU`/профиль пользователя не выгружаются/не очищаются отдельно после каждого запуска (переменные профиля направлены в защищённый каталог); A9 требует отдельного подписанного host. Полная Windows VM-приёмка A1–A20, 500 запусков, 200 аварий, RSS/handles и совместимость рантаймов не проверены в Linux-среде разработки; hosted Windows CI отдельно выполняет базовый smoke. Linux backend не является песочницей.
+Известные ограничения: A8 требует лабораторный `strict` с `microsoft_only=false`, A9 — подписанный host/тестовую схему подписи. Полный Windows runtime/VM-прогон и совместимость рантаймов не проверены в Linux-среде разработки; hosted Windows CI запускает автоматическую приёмку в Windows Server 2022 VM и публикует JSON-отчёты. Linux backend не является песочницей.

@@ -1,60 +1,221 @@
+#requires -Version 5.1
 param(
     [string]$BuildDir = (Join-Path $PSScriptRoot '..\build'),
     [int]$Runs = 500,
     [int]$Crashes = 200,
+    [string]$ReportPath = (Join-Path $PSScriptRoot '..\artifacts\windows-stability.json'),
     [switch]$ConfirmDisposableVM,
     [switch]$CrashService
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ConfirmDisposableVM) { throw 'This script is VM-only. Create a snapshot, then pass -ConfirmDisposableVM.' }
-if ($Runs -lt 1 -or $Crashes -lt 1) { throw 'Counts must be positive.' }
-$cli = Join-Path $BuildDir 'sandboxctl.exe'
-$service = Join-Path $BuildDir 'SandboxService.exe'
-$payload = Join-Path $BuildDir 'sandbox_payload.exe'
-if (-not (Test-Path $cli)) {
-    $cli = Join-Path $BuildDir 'Release\sandboxctl.exe'
-    $service = Join-Path $BuildDir 'Release\SandboxService.exe'
-    $payload = Join-Path $BuildDir 'Release\sandbox_payload.exe'
+if ($Runs -lt 1 -or $Crashes -lt 0 -or ($CrashService -and $Crashes -lt 1)) { throw 'Runs must be positive; Crashes must be positive when -CrashService is set.' }
+if ($Crashes -gt 0 -and -not $CrashService) { throw 'Crashes were requested; pass -CrashService explicitly in the disposable VM, or set -Crashes 0 for runs-only.' }
+function Get-BuildFile {
+    param([string]$Name, [switch]$Optional)
+    $direct = Join-Path $BuildDir $Name
+    if (Test-Path $direct) { return $direct }
+    $release = Join-Path (Join-Path $BuildDir 'Release') $Name
+    if (Test-Path $release) { return $release }
+    if ($Optional) { return $null }
+    throw "$Name not found under $BuildDir (build with SANDBOX_BUILD_TESTS=ON)."
 }
-if (-not (Test-Path $cli) -or -not (Test-Path $payload)) { throw 'Build the project first.' }
-$root = 'C:\ProgramData\Sandbox'
-$payloadRoot = Join-Path $root 'payloads'
-New-Item -ItemType Directory -Force -Path $payloadRoot | Out-Null
-Copy-Item $payload (Join-Path $payloadRoot 'sandbox_payload.exe') -Force
-$target = Join-Path $payloadRoot 'sandbox_payload.exe'
-$before = Get-Process SandboxService -ErrorAction Stop
-$baseline = [ordered]@{rss = $before.WorkingSet64; handles = $before.HandleCount}
-for ($i = 0; $i -lt $Runs; $i++) {
-    $result = & $cli --json run --profile jit-friendly --exe $target --arg exit42 | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 42 -or $result.termination_reason -ne 'exit') { throw "Run $i failed: $($result | ConvertTo-Json -Compress)" }
-}
-$after = Get-Process SandboxService -ErrorAction Stop
-$growth = [ordered]@{rss_percent = [math]::Round((($after.WorkingSet64 - $baseline.rss) / [double]$baseline.rss) * 100, 2); handles_percent = [math]::Round((($after.HandleCount - $baseline.handles) / [double]$baseline.handles) * 100, 2)}
-Write-Host ($growth | ConvertTo-Json -Compress)
-if ($growth.rss_percent -gt 5 -or $growth.handles_percent -gt 5) { throw 'RSS/handle growth exceeded 5%.' }
-if ($CrashService) {
-    for ($i = 0; $i -lt $Crashes; $i++) {
-        $job = Start-Job -ArgumentList $cli,$target -ScriptBlock { param($cli,$target); & $cli --json run --profile jit-friendly --timeout-ms 300000 --exe $target --arg sleep --arg 300000 }
-        $spawned = $false
-        for ($attempt = 0; $attempt -lt 25; $attempt++) {
-            if (Get-Process sandbox_payload -ErrorAction SilentlyContinue) { $spawned = $true; break }
-            Start-Sleep -Milliseconds 200
-        }
-        if (-not $spawned) { throw "Crash $i did not observe a running payload." }
-        $running = Get-Process SandboxService -ErrorAction Stop
-        Stop-Process -Id $running.Id -Force
-        Start-Sleep -Milliseconds 1000
-        $orphans = @(Get-Process sandbox_payload -ErrorAction SilentlyContinue)
-        if ($orphans.Count -ne 0) { throw "Crash $i left $($orphans.Count) payload processes." }
-        & $service --start
-        if ($LASTEXITCODE -ne 0) { throw 'Service restart failed.' }
-        for ($attempt = 0; $attempt -lt 20; $attempt++) {
-            try { & $cli ping | Out-Null; if ($LASTEXITCODE -eq 0) { break } } catch { }
-            Start-Sleep -Milliseconds 200
-        }
-        $job | Remove-Job -Force
-        $left = @(Get-ChildItem (Join-Path $root 'runs') -Directory -ErrorAction SilentlyContinue)
-        if ($left.Count -ne 0) { throw "Crash $i left $($left.Count) run directories." }
+function Invoke-Native {
+    param([string]$Executable, [string[]]$Arguments = @())
+    $oldErrorPreference = $ErrorActionPreference
+    $oldNativePreference = $PSNativeCommandUseErrorActionPreference
+    $oldExitCode = $LASTEXITCODE
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        $lines = @(& $Executable @Arguments 2>&1)
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldErrorPreference
+        $PSNativeCommandUseErrorActionPreference = $oldNativePreference
+        $global:LASTEXITCODE = if ($null -eq $oldExitCode) { 0 } else { $oldExitCode }
     }
+    [pscustomobject]@{ ExitCode = $code; Output = ($lines -join [Environment]::NewLine) }
 }
-Write-Host 'Stability checks completed.'
+function Get-Json {
+    param([string]$Text)
+    if (-not $Text.Trim()) { return $null }
+    try { return ConvertFrom-Json -InputObject $Text -ErrorAction Stop } catch {
+        foreach ($line in ($Text -split '\r?\n')) {
+            if ($line.Trim().StartsWith('{')) {
+                try { return ConvertFrom-Json -InputObject $line.Trim() -ErrorAction Stop } catch { }
+            }
+        }
+    }
+    return $null
+}
+function Write-Report {
+    $directory = Split-Path -Parent $ReportPath
+    if ($directory -and -not (Test-Path $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
+    $report.finished_utc = [DateTime]::UtcNow.ToString('o')
+    $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $ReportPath -Encoding UTF8
+}
+function Get-Usage {
+    $process = Get-Process SandboxService -ErrorAction Stop
+    [ordered]@{ pid = $process.Id; rss = $process.WorkingSet64; handles = $process.HandleCount }
+}
+function Get-IdentityProcesses {
+    @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object {
+        $_.UserName -and (($_.UserName -split '\\')[-1] -ieq $identity)
+    })
+}
+function Get-PackageRoot {
+    param([string]$Path, [string]$RunId)
+    $current = $Path
+    while ($current) {
+        if ((Split-Path -Leaf $current) -like "SandboxRunner-$RunId*") { return $current }
+        $parent = Split-Path -Parent $current
+        if ($parent -eq $current) { break }
+        $current = $parent
+    }
+    throw "AppContainer package path does not include SandboxRunner-$RunId`: $Path"
+}
+function Get-Wfp {
+    param([string]$RunId)
+    $call = Invoke-Native -Executable $probe -Arguments @('wfp-count', $RunId)
+    if ($call.ExitCode -ne 0) { throw "wfp-count failed: $($call.Output)" }
+    $filters = [regex]::Match($call.Output, 'filters=(\d+)')
+    $sublayers = [regex]::Match($call.Output, 'sublayers=(\d+)')
+    if (-not $filters.Success -or -not $sublayers.Success) { throw "Invalid WFP output: $($call.Output)" }
+    [pscustomobject]@{ filters = [int]$filters.Groups[1].Value; sublayers = [int]$sublayers.Groups[1].Value }
+}
+function Restart-Service {
+    for ($i = 0; $i -lt 50; $i++) {
+        $status = Get-Service -Name SandboxRunner -ErrorAction SilentlyContinue
+        if ($null -ne $status -and $status.Status -eq 'Stopped') { break }
+        Start-Sleep -Milliseconds 200
+    }
+    $start = Invoke-Native -Executable $service -Arguments @('--start')
+    if ($start.ExitCode -ne 0) { throw "Service restart failed: $($start.Output)" }
+    Wait-Ping
+}
+function Wait-Ping {
+    $last = $null
+    for ($i = 0; $i -lt 75; $i++) {
+        $last = Invoke-Native -Executable $cli -Arguments @('--json', 'ping')
+        $json = Get-Json $last.Output
+        if ($last.ExitCode -eq 0 -and $null -ne $json -and $json.pong -eq $true) { return }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Service did not become ready after crash: $($last.Output)"
+}
+function Wait-Cleanup {
+    param([string]$RunId, [int]$PayloadPid, [string]$PackagePath)
+    $path = Join-Path (Join-Path $root 'runs') $RunId
+    $marker = Join-Path (Join-Path (Join-Path $root 'state') $identity) $RunId
+    $packageRoot = Get-PackageRoot $PackagePath $RunId
+    for ($i = 0; $i -lt 50; $i++) {
+        $exists = Get-Process -Id $PayloadPid -ErrorAction SilentlyContinue
+        if ($null -ne $exists -and $exists.ProcessName -ne 'sandbox_payload') { $exists = $null }
+        $pathExists = Test-Path $path
+        $markerExists = Test-Path $marker
+        $packageExists = (Test-Path $PackagePath) -or (Test-Path $packageRoot)
+        $wfp = if ($probe) { Get-Wfp $RunId } else { $null }
+        $owned = @(Get-IdentityProcesses)
+        if ($null -eq $exists -and $owned.Count -eq 0 -and -not $pathExists -and -not $markerExists -and -not $packageExists -and ($null -eq $wfp -or ($wfp.filters -eq 0 -and $wfp.sublayers -eq 0))) { return }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Crash cleanup leaked: pid=$PayloadPid process=$($null -ne $exists) owned=$($owned.Count) run=$pathExists marker=$markerExists package=$packageExists wfp=$($wfp | ConvertTo-Json -Compress)"
+}
+
+$cli = Get-BuildFile 'sandboxctl.exe'
+$service = Get-BuildFile 'SandboxService.exe'
+$payload = Get-BuildFile 'sandbox_payload.exe'
+$probe = Get-BuildFile 'sandbox_isolation.exe' -Optional
+$root = 'C:\ProgramData\Sandbox'
+$identity = 'sbx_user'
+$configPath = Join-Path $root 'config.json'
+if (Test-Path $configPath) {
+    $config = Get-Content $configPath -Raw | ConvertFrom-Json
+    if ($config.identity) { $identity = $config.identity.ToLowerInvariant() }
+}
+$payloadRoot = Join-Path $root 'payloads'
+$target = Join-Path $payloadRoot 'sandbox_payload.exe'
+$report = [ordered]@{ started_utc = [DateTime]::UtcNow.ToString('o'); requested_runs = $Runs; requested_crashes = $Crashes; completed_runs = 0; completed_crashes = 0; crash_service = [bool]$CrashService; status = 'running' }
+$job = $null
+try {
+    New-Item -ItemType Directory -Force -Path $payloadRoot | Out-Null
+    Copy-Item $payload $target -Force
+    if ($CrashService -and -not $probe) { throw 'sandbox_isolation.exe is required to verify WFP cleanup during crash acceptance.' }
+    for ($i = 0; $i -lt 5; $i++) {
+        $warm = Invoke-Native -Executable $cli -Arguments @('--json', 'run', '--profile', 'jit-friendly', '--exe', $target, '--arg', 'exit42')
+        if ($warm.ExitCode -ne 42) { throw "Warmup $i failed: $($warm.Output)" }
+    }
+    $report.baseline = Get-Usage
+    if ($report.baseline.rss -le 0 -or $report.baseline.handles -le 0) { throw 'Invalid baseline RSS/handle count.' }
+    for ($i = 0; $i -lt $Runs; $i++) {
+        $call = Invoke-Native -Executable $cli -Arguments @('--json', 'run', '--profile', 'jit-friendly', '--exe', $target, '--arg', 'exit42')
+        $result = Get-Json $call.Output
+        if ($call.ExitCode -ne 42 -or $null -eq $result -or $result.termination_reason -ne 'exit') { throw "Run $i failed (CLI exit $($call.ExitCode)): $($call.Output)" }
+        $report.completed_runs++
+        if (($i + 1) % 100 -eq 0) { Write-Host "Completed $($i + 1)/$Runs runs"; Write-Report }
+    }
+    $report.after_runs = Get-Usage
+    $report.growth = [ordered]@{
+        rss_percent = [math]::Round((($report.after_runs.rss - $report.baseline.rss) / [double]$report.baseline.rss) * 100, 2)
+        handles_percent = [math]::Round((($report.after_runs.handles - $report.baseline.handles) / [double]$report.baseline.handles) * 100, 2)
+    }
+    Write-Host ($report.growth | ConvertTo-Json -Compress)
+    if ($report.growth.rss_percent -gt 5 -or $report.growth.handles_percent -gt 5) { throw 'RSS/handle growth exceeded 5%.' }
+    if ($CrashService) {
+        for ($i = 0; $i -lt $Crashes; $i++) {
+            $id = [guid]::NewGuid().ToString()
+            $job = Start-Job -ArgumentList $cli,$target,$id -ScriptBlock {
+                param($cli,$target,$id)
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $cli --json run --profile debug --timeout-ms 60000 --exe $target --arg hold --arg 45000 --run-id $id
+            }
+            $ready = Join-Path (Join-Path (Join-Path $root 'runs') $id) 'work\ready'
+            $pid = 0
+            for ($attempt = 0; $attempt -lt 100; $attempt++) {
+                if (Test-Path $ready) {
+                    $text = Get-Content $ready -Raw -ErrorAction SilentlyContinue
+                    if ($text -and [int]::TryParse($text.Trim(), [ref]$pid) -and $pid -gt 0) { break }
+                }
+                if ($job.State -eq 'Failed' -or $job.State -eq 'Completed') {
+                    $details = Receive-Job $job -ErrorAction SilentlyContinue
+                    throw "Crash $i did not start a payload: $($details -join [Environment]::NewLine)"
+                }
+                Start-Sleep -Milliseconds 200
+            }
+            if ($pid -le 0) { throw "Crash $i did not observe a running payload: $id" }
+            $owned = @(Get-IdentityProcesses | Where-Object { $_.Id -eq $pid })
+            if ($owned.Count -ne 1) { throw "Crash $i: payload PID $pid was not observed under $identity" }
+            $packageFile = Join-Path (Join-Path (Join-Path $root 'runs') $id) 'work\package-path.txt'
+            $packagePath = (Get-Content $packageFile -Raw -Encoding UTF8).Trim()
+            $packageRoot = Get-PackageRoot $packagePath $id
+            if (-not (Test-Path $packagePath) -or -not (Test-Path $packageRoot)) { throw "Crash $i: package folder missing: $packagePath / $packageRoot" }
+            $wfp = Get-Wfp $id
+            if ($wfp.filters -ne 8 -or $wfp.sublayers -ne 1) { throw "Crash $i: expected 8 WFP filters and 1 sublayer; got $($wfp | ConvertTo-Json -Compress)" }
+            $running = Get-Process SandboxService -ErrorAction Stop
+            Stop-Process -Id $running.Id -Force
+            Restart-Service
+            Wait-Cleanup $id $pid $packagePath
+            Stop-Job $job -ErrorAction SilentlyContinue
+            Remove-Job $job -Force -ErrorAction SilentlyContinue
+            $job = $null
+            $report.completed_crashes++
+            if (($i + 1) % 25 -eq 0) { Write-Host "Completed $($i + 1)/$Crashes service crashes"; Write-Report }
+        }
+    }
+    $leftRuns = @(Get-ChildItem (Join-Path $root 'runs') -Force -ErrorAction SilentlyContinue)
+    $leftState = @(Get-ChildItem (Join-Path (Join-Path $root 'state') $identity) -Force -ErrorAction SilentlyContinue)
+    $leftPayloads = @(Get-Process sandbox_payload -ErrorAction SilentlyContinue)
+    $leftOwned = @(Get-IdentityProcesses)
+    $report.final = [ordered]@{ run_entries = $leftRuns.Count; state_entries = $leftState.Count; payload_processes = $leftPayloads.Count; identity_processes = $leftOwned.Count; identity = $identity }
+    if ($leftRuns.Count -ne 0 -or $leftState.Count -ne 0 -or $leftPayloads.Count -ne 0 -or $leftOwned.Count -ne 0) { throw "Stability leaked resources: $($report.final | ConvertTo-Json -Compress)" }
+    $report.status = 'passed'
+} catch {
+    $report.status = 'failed'
+    $report.error = $_.Exception.Message
+    throw
+} finally {
+    if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue }
+    Write-Report
+}
+Write-Host "Stability checks completed; report: $ReportPath"

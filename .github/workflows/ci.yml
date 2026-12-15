@@ -2,6 +2,7 @@ name: SandboxRunner CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 jobs:
   linux:
     runs-on: ubuntu-latest
@@ -71,10 +72,15 @@ jobs:
             build/SandboxService.exe
             build/sandboxgui.exe
             build/attack_*.exe
+            build/sandbox_isolation.exe
+            build/sandbox_payload.exe
+            build/sandbox_attacks.exe
+            build/sandbox_unsigned.dll
             build/profiles.json
             build/config.example.json
   windows-vs:
     runs-on: windows-2022
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: ilammy/msvc-dev-cmd@v1
@@ -85,7 +91,7 @@ jobs:
         run: |
           $tokens = $null
           $parseErrors = $null
-          foreach ($path in @('scripts/windows-smoke.ps1', 'scripts/run-attack-demos.ps1', 'tests/windows_smoke_helpers.ps1')) {
+          foreach ($path in @('scripts/windows-smoke.ps1', 'scripts/windows-isolation.ps1', 'scripts/windows-stability.ps1', 'scripts/windows-acceptance.ps1', 'scripts/run-attack-demos.ps1', 'tests/windows_smoke_helpers.ps1')) {
             [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $path), [ref]$tokens, [ref]$parseErrors) | Out-Null
             if ($parseErrors.Count) { $parseErrors | ForEach-Object { Write-Host "::error::$($_.Message)" }; exit 1 }
           }
@@ -111,33 +117,30 @@ jobs:
         run: ./scripts/report-build-errors.ps1 build.log
       - name: Unit, GUI resource and safe tests
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: Windows service smoke (disposable hosted VM)
+      - name: Windows acceptance (disposable hosted VM)
         shell: pwsh
         run: |
           try {
-            & ./scripts/windows-smoke.ps1 -BuildDir ./build -Setup -RequireClientSmoke -ConfirmDisposableVM
-          } catch {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $log = 'C:\ProgramData\Sandbox\sandbox.log'
-            if (Test-Path $log) { Get-Content $log -Tail 30 }
-            Write-Host "::error::$($_.Exception.Message -replace '\r?\n', ' ' -replace '%', '%25')"
-            $diagnostic = @(& ./build/Release/sandboxctl.exe --json run --profile jit-friendly --exe cmd.exe --arg /c --arg exit --arg 42 2>&1)
-            $diagnosticCode = $LASTEXITCODE
-            $diagnosticText = $diagnostic -join [Environment]::NewLine
-            Write-Host "jit-friendly diagnostic (exit $diagnosticCode): $diagnosticText"
-            if ($diagnosticText) { Write-Host "::warning::jit-friendly exit $diagnosticCode $($diagnosticText -replace '\r?\n', ' ' -replace '%', '%25')" }
-            exit 1
-          }
-      - name: Standalone attack demonstrations (disposable hosted VM)
-        shell: pwsh
-        run: |
-          try {
-            & ./scripts/run-attack-demos.ps1 -BuildDir ./build -ConfirmDisposableVM
+            & ./scripts/windows-acceptance.ps1 -BuildDir ./build -Setup -ConfirmDisposableVM
           } catch {
             $message = $_.Exception.Message
             if ($message.Length -gt 4000) { $message = $message.Substring(0, 4000) }
             Write-Host "::error::$($message -replace '\r?\n', ' ' -replace '%', '%25')"
             $log = 'C:\ProgramData\Sandbox\sandbox.log'
-            if (Test-Path $log) { Get-Content $log -Tail 15 }
+            if (Test-Path $log) { Get-Content $log -Tail 30 }
             exit 1
           }
+      - name: Collect service log
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+          $log = 'C:\ProgramData\Sandbox\sandbox.log'
+          if (Test-Path $log) { Copy-Item $log artifacts/sandbox.log -Force -ErrorAction SilentlyContinue }
+      - name: Upload Windows acceptance reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-windows-acceptance
+          path: artifacts/**
+          if-no-files-found: warn

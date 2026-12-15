@@ -105,13 +105,31 @@ function Test-SandboxStandardUser {
 
 $root = 'C:\ProgramData\Sandbox'
 $payloadRoot = Join-Path $root 'payloads'
+$identity = 'sbx_user'
+$configPath = Join-Path $root 'config.json'
+if (Test-Path $configPath) {
+    $config = Get-Content $configPath -Raw | ConvertFrom-Json
+    if ($config.identity) { $identity = $config.identity }
+}
 $cli = Join-Path $BuildDir 'sandboxctl.exe'
 $service = Join-Path $BuildDir 'SandboxService.exe'
 if (-not (Test-Path $cli)) { $cli = Join-Path $BuildDir 'Release\sandboxctl.exe'; $service = Join-Path $BuildDir 'Release\SandboxService.exe' }
 if (-not (Test-Path $cli)) { throw 'Build the project first: cmake --build build --config Release' }
 if ($Setup) {
+    $existing = Get-Service -Name SandboxRunner -ErrorAction SilentlyContinue
+    if ($null -ne $existing -and $existing.Status -ne 'Stopped') {
+        $stop = Invoke-SandboxJson -Executable $service -Arguments @('--stop')
+        if ($stop.ExitCode -ne 0) { throw "Service --stop failed (exit $($stop.ExitCode)): $($stop.Output)" }
+        for ($i = 0; $i -lt 50; $i++) {
+            $status = Get-Service -Name SandboxRunner -ErrorAction SilentlyContinue
+            if ($null -ne $status -and $status.Status -eq 'Stopped') { break }
+            Start-Sleep -Milliseconds 200
+        }
+    }
     foreach ($command in @('--setup', '--install', '--start')) {
-        $serviceResult = Invoke-SandboxJson -Executable $service -Arguments @($command)
+        $serviceArguments = @($command)
+        if ($command -eq '--setup') { $serviceArguments += @('--identity', $identity) }
+        $serviceResult = Invoke-SandboxJson -Executable $service -Arguments $serviceArguments
         if ($serviceResult.ExitCode -ne 0) { throw "Service $command failed (exit $($serviceResult.ExitCode)): $($serviceResult.Output)" }
     }
 }

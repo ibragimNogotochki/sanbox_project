@@ -6,7 +6,7 @@
 - `sandboxctl.exe`: клиент; по умолчанию Windows named pipe, Linux — явно не изолирующий локальный backend.
 - `sandboxgui.exe`: нативный Windows GUI-контроллер; использует тот же named pipe/`ISandboxRunner`, выполняет запросы в фоновых потоках и не запускает payload напрямую. Поддерживает все Windows-команды CLI, выбранный pipe, точные лимиты, UUID, бинарный stdin и JSON операций; административные команды запускают соседний `SandboxService.exe` через UAC. Модель формы/форматирования тестируется на Linux без открытия окна.
 - `SandboxService.exe`: SCM-служба LocalSystem; установка/удаление/старт/стоп, `--setup`, `--console` для диагностики.
-- `src/platform/windows_*`: токен/identity, DACL/SACL, Job Object, process attributes, pipes, watchdog, метрики, ETW-наблюдение security-событий.
+- `src/platform/windows_*`: токен/identity, AppContainer state, динамическая WFP-сеть, DACL/SACL, Job Object, process attributes, pipes, watchdog, метрики, ETW-наблюдение security-событий.
 - `src/platform/posix.cpp`: development backend для Linux (`fork/exec/poll`, `setrlimit`, process group); не используется на Windows и не является границей доверия.
 
 ## Доверенная граница
@@ -18,18 +18,18 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 ## Порядок Windows-запуска
 
 1. Валидация запроса, профиля и канонического пути; пользовательский EXE копируется в per-run `work`.
-2. `runs/<UUID>/{work,tmp,out}`, защищённый DACL, Low SACL; родитель `runs` доступен sandbox-пользователю только для traverse.
-3. `LogonUserW(LOGON32_LOGON_BATCH)` для отдельной учётки, `DuplicateTokenEx(TokenPrimary)`.
-4. `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE|LUA_TOKEN)` с restricting SID sandbox-пользователя, Everyone, Authenticated Users и Users (чтобы читать системные Microsoft-образы); опасные привилегии удаляются явно.
+2. `runs/<UUID>/{work,tmp,profile,out}`, защищённый DACL, Low SACL; родитель `runs` и предки образа доступны sandbox-пользователю только для traverse, а `runs` — также All Application Packages. State-файлы доступны только текущему package SID.
+3. `LogonUserW(LOGON32_LOGON_BATCH)` для отдельной учётки, `LoadUserProfileW`, impersonation и `CreateAppContainerProfile(SandboxRunner-<UUID>)`; SID выводится и проверяется.
+4. `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE|LUA_TOKEN)` с restricting SID sandbox-пользователя, Everyone, Authenticated Users и Users; опасные привилегии удаляются явно. WFP устанавливает 8 динамических block-фильтров по package SID до создания процесса.
 5. `SetTokenInformation(TokenIntegrityLevel=Low)` + `GetTokenInformation` sanity check.
 6. Безымянный Job Object: active=1, process/job commit, process user time, priority, kill-on-close, CPU hard cap, UI restrictions, 90% memory notification.
 7. IO completion port, ассоциация с Job Object.
-8. stdio pipes с DACL sandbox SID и Low SACL; в `STARTUPINFOEX` наследуются только три нужных handle.
-9. `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, `HANDLE_LIST`, `JOB_LIST`, отдельный `CHILD_PROCESS_POLICY` для strict.
-10. `CreateProcessAsUserW(CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT)`.
-11. `IsProcessInJob`/`AssignProcessToJobObject` до `ResumeThread`; проверка Low IL самого процесса.
+8. stdio pipes с DACL текущего package SID и Low SACL; в `STARTUPINFOEX` наследуются только три нужных handle.
+9. `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, `HANDLE_LIST`, `SECURITY_CAPABILITIES` без capabilities, `JOB_LIST`, отдельный `CHILD_PROCESS_POLICY` для strict.
+10. `CreateProcessAsUserW(CREATE_SUSPENDED|EXTENDED_STARTUPINFO_PRESENT|DETACHED_PROCESS|CREATE_UNICODE_ENVIRONMENT)`.
+11. `IsProcessInJob`/`AssignProcessToJobObject` до `ResumeThread`; проверка Low IL и совпадения AppContainer SID самого процесса.
 12. Watchdog: wall clock, output cap, cancellation, Job notifications; `TerminateJobObject` при триггере.
-13. Job accounting/`GetProcessTimes`, stdout/stderr, очистка каталога; handles закрываются в RAII-порядке.
+13. Job accounting/`GetProcessTimes`, stdout/stderr, очистка каталога; WFP-фильтры, AppContainer-профиль и маркер удаляются в RAII-порядке. После аварии службы stale-состояние удаляется при старте.
 
 `JOB_LIST` включается при поддержке ОС. Если атрибут не поддерживается, используется `AssignProcessToJobObject` до ResumeThread; предупреждение фиксируется в результате. `CREATE_SUSPENDED` закрывает окно до первого исполнения payload.
 
@@ -46,12 +46,12 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 
 ## Файлы и очистка
 
-`work` — текущий каталог payload, `tmp` — `TEMP/TMP`, `out` — служебные stdout/stderr, доступный только SYSTEM/администраторам (payload не может подменить файлы через symlink). `USERPROFILE/APPDATA/LOCALAPPDATA` указывают на защищённый `C:\ProgramData\Sandbox\profile`, недоступный payload на запись. `HOME` указывает на `work`. После завершения stdout/stderr записываются в `out` (если каталог не был удалён payload), затем весь `runs/<UUID>` удаляется. `ref` остаётся логическим; данные доступны в JSON. При удержании файлов Windows делает повторные попытки и `MoveFileEx(MOVEFILE_DELAY_UNTIL_REBOOT)` как последний рубеж; результат помечается `internal_error`, если очистка отложена.
+`work` — текущий каталог payload, `tmp` — `TEMP/TMP`, `out` — служебные stdout/stderr, доступный только SYSTEM/администраторам. `USERPROFILE/APPDATA/LOCALAPPDATA` указывают на одноразовый `runs/<UUID>/profile`, доступный текущему package SID; общий `C:\ProgramData\Sandbox\profile` защищён от payload. `HOME` указывает на `work`. После завершения stdout/stderr записываются в `out`, затем удаляются каталог, AppContainer-профиль и маркер. `ref` остаётся логическим; данные доступны в JSON. При удержании файлов Windows делает повторные попытки и `MoveFileEx(MOVEFILE_DELAY_UNTIL_REBOOT)` как последний рубеж; результат помечается `internal_error`, если очистка отложена.
 
 ## Ограничения реализации
 
-- Сеть не блокируется автоматически. Скрипт firewall опционален; в результате есть предупреждение.
-- Нет AppContainer/LPAC/Hyper-V, GUI-payload, GPU, x86/ARM64 payload; GUI-контроллер существует только на Windows.
+- Сеть блокируется автоматически динамической WFP-политикой по package SID; BFE и ProfSvc — зависимости службы.
+- Используется обычный AppContainer; LPAC/Hyper-V, GUI-payload, GPU, x86/ARM64 payload не поддерживаются; GUI-контроллер существует только на Windows.
 - История не персистентна; лог ротируется на 1 МиБ + `.1`. Security/service-события также отправляются в Windows Event Log (Application/SandboxRunner). ETW best-effort: отсутствие события не доказывает отсутствие попытки; не все API/отказы доступны, а обычные проверки рантайма могут давать `access_denied`.
-- `HKCU`/профиль пользователя не выгружаются и не очищаются явно после каждого запуска; `USERPROFILE`/APPDATA указывают в защищённый каталог.
-- Windows runtime/VM-приёмка не выполнялась в Linux-среде разработки; hosted Windows CI отдельно собирает и запускает базовый smoke в одноразовой VM, но полная матрица/нагрузка и ручная GUI-приёмка остаются отдельными этапами.
+- `HKCU` AppContainer и его профиль удаляются после запуска; профиль отдельной учётки загружается/выгружается для создания и удаления package.
+- Windows runtime/VM-приёмка не выполнялась в Linux-среде разработки; hosted Windows CI запускает автоматическую приёмку в Windows Server 2022. Полная OS/рантайм-матрица и ручная GUI-приёмка остаются отдельными этапами; см. [Windows-приёмку](windows-acceptance.md).

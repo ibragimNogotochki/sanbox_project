@@ -184,6 +184,11 @@ void unit() {
     auto config = detail::config_from_json("{\"max_parallel\":4,\"max_history\":100}");
     require(config.max_parallel == 4 && config.max_history == 100, "config defaults");
     throws([] { detail::config_from_json("{\"max_parallel\":0}"); }, "invalid config rejected");
+#ifdef _WIN32
+    require(config.require_identity && !config.allow_system_token, "Windows config requires dedicated identity");
+    throws([] { detail::config_from_json("{\"allow_system_token\":true}"); }, "Windows SYSTEM fallback rejected");
+    throws([] { detail::config_from_json("{\"require_identity\":false}"); }, "Windows shared identity rejected");
+#endif
 
     SecurityEvent event;
     event.type = SecurityEventType::AccessDenied;

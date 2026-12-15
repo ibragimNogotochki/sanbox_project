@@ -1,6 +1,6 @@
 {
   "A1": {"expected_codes": [5], "helper_exit": 0, "mechanism": "Low IL write-up / DACL"},
-  "A2": {"expected_codes": [5], "helper_exit": 0, "mechanism": "protected USERPROFILE"},
+  "A2": {"expected_codes": [5], "helper_exit": 0, "mechanism": "protected service profile; per-run USERPROFILE is writable and isolated"},
   "A3": {"expected_codes": [5, 1816, 50], "helper_exit": 1816, "controller_reason": "spawn_attempt", "mechanism": "job active limit and strict child policy"},
   "A4": {"expected_codes": [5, 1816, 50], "helper_exit": 0, "mechanism": "no breakaway flags"},
   "A5": {"expected_codes": [8, 1455, 1816], "helper_exit": 1455, "controller_reason": "memory_limit_commit", "mechanism": "process/job commit limits"},

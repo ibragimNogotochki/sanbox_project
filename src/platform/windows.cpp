@@ -211,7 +211,22 @@ std::string pipe_exchange(const std::string &pipe_name, const std::string &reque
 
 void serve_pipe(const RunnerConfig &config, std::atomic<bool> &stopping) {
     auto runner = create_runner(config);
-    cleanup_old_runs(config.runs_root);
+    std::string cleanup_error;
+    try {
+        cleanup_old_runs(config.runs_root);
+    } catch (const std::exception &e) {
+        cleanup_error = e.what();
+    }
+    try {
+        cleanup_stale_run_state(config);
+    } catch (const std::exception &e) {
+        if (cleanup_error.empty())
+            cleanup_error = e.what();
+        else
+            cleanup_error += std::string("; ") + e.what();
+    }
+    if (!cleanup_error.empty())
+        throw Error(cleanup_error);
     std::vector<std::pair<std::thread, std::shared_ptr<std::atomic<bool>>>> workers;
     workers.reserve(33);
     std::atomic<unsigned> active{0};
@@ -331,7 +346,7 @@ void install_service(const std::string &executable) {
     }
     auto path = wide_from_utf8(executable_path);
     std::wstring quoted = L"\"" + path + L"\"";
-    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT);
     if (!manager)
         win_check(false, "OpenSCManager");
     struct Manager {
@@ -340,13 +355,25 @@ void install_service(const std::string &executable) {
             CloseServiceHandle(h);
         }
     } guard{manager};
+    wchar_t dependencies[] = L"BFE\0ProfSvc\0";
     SC_HANDLE handle = CreateServiceW(manager, L"SandboxRunner", L"SandboxRunner", SERVICE_ALL_ACCESS,
                                       SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL,
-                                      quoted.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
+                                      quoted.c_str(), nullptr, nullptr, dependencies, nullptr, nullptr);
     if (!handle) {
         auto code = GetLastError();
-        if (code == ERROR_SERVICE_EXISTS)
+        if (code == ERROR_SERVICE_EXISTS) {
+            handle = OpenServiceW(manager, L"SandboxRunner", SERVICE_CHANGE_CONFIG);
+            if (!handle)
+                win_check(false, "OpenService update dependencies");
+            if (!ChangeServiceConfigW(handle, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, SERVICE_NO_CHANGE, quoted.c_str(),
+                                      nullptr, nullptr, dependencies, nullptr, nullptr, nullptr)) {
+                auto change = GetLastError();
+                CloseServiceHandle(handle);
+                throw Error(process_error("ChangeServiceConfig BFE/ProfSvc", change));
+            }
+            CloseServiceHandle(handle);
             return;
+        }
         throw Error(process_error("CreateService", code));
     }
     CloseServiceHandle(handle);

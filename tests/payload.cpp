@@ -12,6 +12,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <objbase.h>
+#include <shlobj.h>
 #include <cstdio>
 #include <fcntl.h>
 #include <io.h>
@@ -84,6 +86,38 @@ int main(int argc, char **argv) {
     if (mode == "stdin") {
         std::string data((std::istreambuf_iterator<char>(std::cin)), std::istreambuf_iterator<char>());
         std::cout << data;
+        return 0;
+    }
+    if (mode == "hold") {
+#ifdef _WIN32
+        PWSTR folder = nullptr;
+        auto hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &folder);
+        if (FAILED(hr) || !folder)
+            return 99;
+        auto size = WideCharToMultiByte(CP_UTF8, 0, folder, -1, nullptr, 0, nullptr, nullptr);
+        std::string package(size > 0 ? static_cast<std::size_t>(size - 1) : 0, '\0');
+        if (!size || !WideCharToMultiByte(CP_UTF8, 0, folder, -1, package.data(), size, nullptr, nullptr)) {
+            CoTaskMemFree(folder);
+            return 99;
+        }
+        CoTaskMemFree(folder);
+        std::ofstream package_file("package-path.txt", std::ios::binary | std::ios::trunc);
+        package_file << package;
+        package_file.close();
+        if (!package_file)
+            return 99;
+#endif
+        std::ofstream ready("ready");
+#ifdef _WIN32
+        ready << GetCurrentProcessId();
+#else
+        ready << "ready";
+#endif
+        if (!ready)
+            return 99;
+        ready.close();
+        int ms = argc > 2 ? std::atoi(argv[2]) : 300000;
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
         return 0;
     }
     if (mode == "sleep") {

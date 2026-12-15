@@ -354,13 +354,14 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     result.stdout_stream.ref = "runs/" + context.run_id + "/stdout.txt";
     result.stderr_stream.ref = "runs/" + context.run_id + "/stderr.txt";
     auto start = Clock::now();
-    auto token = restricted_token(context.config);
+    RunState state(context.config, context.run_id, result);
+    NetworkPolicy network(context.run_id, state.package_sid(), result);
+    context.log("NETWORK run=" + context.run_id + " filters=8 package=" + state.package_sid());
+    auto token = restricted_token(context.config, state.logon());
     enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
     enable_privilege(SE_INCREASE_QUOTA_NAME);
-    auto sid = context.config.require_identity && !context.config.allow_system_token
-                   ? account_sid(context.config.identity)
-                   : std::string("S-1-5-32-545");
-    auto executable = copy_payload(context.command, context.run_root / L"work", sid);
+    auto executable = copy_payload(context.command, context.run_root / L"work", account_sid(context.config.identity),
+                                   state.package_sid());
     auto command = windows_command_line(executable, context.arguments);
     auto environment = environment_block(context, context.config.require_identity && !context.config.allow_system_token
                                                       ? context.config.identity
@@ -372,7 +373,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     if (!iocp.get())
         win_check(false, "CreateIoCompletionPort");
     setup_job(job.get(), iocp.get(), context.profile, result);
-    auto descriptor = security_descriptor(sid, true, false);
+    auto descriptor = security_descriptor("", true, false, false, state.package_sid());
     auto input = pipe(descriptor, true);
     auto output = pipe(descriptor, false);
     auto errors = pipe(descriptor, false);
@@ -385,6 +386,8 @@ void launch_native(const LaunchContext &context, RunResult &result) {
             throw Error("payload pipe handle is not inheritable");
     }
     bool job_attribute = true, child_attribute = context.profile.child_policy, win32k = context.profile.disable_win32k;
+    SECURITY_CAPABILITIES capabilities{};
+    capabilities.AppContainerSid = state.package();
     DWORD last = 0;
     PROCESS_INFORMATION pi{};
     Handle process, thread;
@@ -392,12 +395,14 @@ void launch_native(const LaunchContext &context, RunResult &result) {
         HANDLE handle = nullptr;
         bool armed = true;
         ~ProcessGuard() {
-            if (armed && handle)
+            if (armed && handle) {
                 TerminateProcess(handle, 1);
+                WaitForSingleObject(handle, 5000);
+            }
         }
     } process_guard;
     for (int attempt = 0; attempt < 4; ++attempt) {
-        DWORD count = 2 + (job_attribute ? 1 : 0) + (child_attribute ? 1 : 0);
+        DWORD count = 3 + (job_attribute ? 1 : 0) + (child_attribute ? 1 : 0);
         AttributeList attrs;
         attrs.init(count);
         DWORD64 policy = mitigations(context.profile, win32k);
@@ -405,6 +410,8 @@ void launch_native(const LaunchContext &context, RunResult &result) {
             win_check(false, "mitigation process attribute");
         if (!attrs.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.data(), sizeof(handles)))
             win_check(false, "handle list process attribute");
+        if (!attrs.update(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)))
+            win_check(false, "AppContainer security capabilities process attribute");
         if (job_attribute) {
             HANDLE list = job.get();
             if (!attrs.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, &list, sizeof(list))) {
@@ -476,6 +483,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     if (!OpenProcessToken(process.get(), TOKEN_QUERY, process_token.address()))
         win_check(false, "OpenProcessToken payload");
     verify_low_integrity(process_token.get());
+    verify_appcontainer(process_token.get(), state.package_sid());
     process_token.reset();
     query_policy(process.get(), result, context.profile);
     auto trace_profile = context.profile;
@@ -502,11 +510,15 @@ void launch_native(const LaunchContext &context, RunResult &result) {
         });
     struct WriterGuard {
         std::unique_ptr<std::thread> &thread;
+        HANDLE job;
         ~WriterGuard() {
-            if (thread && thread->joinable())
+            if (thread && thread->joinable()) {
+                // An exception can leave the child running while stdin is blocked; kill the job before joining.
+                TerminateJobObject(job, 1);
                 thread->join();
+            }
         }
-    } guard{writer};
+    } guard{writer, job.get()};
     if (ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
         auto code = GetLastError();
         TerminateJobObject(job.get(), 1);

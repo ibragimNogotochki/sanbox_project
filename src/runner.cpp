@@ -145,8 +145,7 @@ class LocalRunner final : public ISandboxRunner {
             result.error = "internal error";
         if (!is_windows())
             result.warnings.push_back("Linux development backend: no security isolation; do not run untrusted code");
-        else
-            result.warnings.push_back("network isolation is not implemented; use an external firewall or VM");
+
         if (result.reason == Reason::SpawnAttempt &&
             std::none_of(result.security_events.begin(), result.security_events.end(),
                          [](const SecurityEvent &event) { return event.type == SecurityEventType::SpawnAttempt; })) {
@@ -224,13 +223,47 @@ class LocalRunner final : public ISandboxRunner {
             std::set<std::string> active;
             for (const auto &entry : active_)
                 active.insert(entry.first);
-            detail::cleanup_old_runs(config_.runs_root, active);
+            std::string cleanup_error;
+            try {
+                detail::cleanup_old_runs(config_.runs_root, active);
+            } catch (const std::exception &e) {
+                cleanup_error = e.what();
+            }
+#ifdef _WIN32
+            try {
+                detail::cleanup_stale_run_state(config_);
+            } catch (const std::exception &e) {
+                if (cleanup_error.empty())
+                    cleanup_error = e.what();
+                else
+                    cleanup_error += std::string("; ") + e.what();
+            }
+#endif
+            if (!cleanup_error.empty())
+                throw Error(cleanup_error);
             return true;
         }
         auto path = detail::path_from_utf8(config_.runs_root) / run_id;
         bool existed = std::filesystem::exists(path);
-        if (existed)
-            detail::cleanup_run_directory(path);
+        std::string cleanup_error;
+        try {
+            if (existed)
+                detail::cleanup_run_directory(path);
+        } catch (const std::exception &e) {
+            cleanup_error = e.what();
+        }
+#ifdef _WIN32
+        try {
+            existed = detail::cleanup_run_state(config_, run_id) || existed;
+        } catch (const std::exception &e) {
+            if (cleanup_error.empty())
+                cleanup_error = e.what();
+            else
+                cleanup_error += std::string("; ") + e.what();
+        }
+#endif
+        if (!cleanup_error.empty())
+            throw Error(cleanup_error);
         auto it = std::find_if(history_.begin(), history_.end(),
                                [&](const RunResult &result) { return result.run_id == run_id; });
         if (it != history_.end()) {
@@ -348,20 +381,30 @@ void cleanup_run_directory(const std::filesystem::path &root) {
 #endif
 void cleanup_old_runs(const std::filesystem::path &root, const std::set<std::string> &excluded) {
     std::error_code ec;
-    if (!std::filesystem::exists(root, ec))
+    if (!std::filesystem::exists(root, ec)) {
+        if (ec && ec != std::errc::no_such_file_or_directory)
+            throw Error("cannot inspect runs root: " + ec.message());
         return;
+    }
     std::filesystem::directory_iterator it(root, ec);
     if (ec)
-        return;
+        throw Error("cannot enumerate runs root: " + ec.message());
+    std::string cleanup_error;
     for (const auto &entry : it) {
         auto name = path_string(entry.path().filename());
         if (is_valid_run_id(name) && !excluded.count(name)) {
             try {
                 cleanup_run_directory(entry.path());
-            } catch (const std::exception &) {
+            } catch (const std::exception &e) {
+                if (cleanup_error.empty())
+                    cleanup_error = e.what();
+                else
+                    cleanup_error += std::string("; ") + e.what();
             }
         }
     }
+    if (!cleanup_error.empty())
+        throw Error(cleanup_error);
 }
 void emit_log(const std::string &path, const std::string &message) {
     static std::mutex log_mutex;

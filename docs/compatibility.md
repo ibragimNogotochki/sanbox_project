@@ -22,6 +22,8 @@
 | Child process policy | да | нет | нет | Job active limit=1 во всех профилях |
 | Win32k system call disable | опция | опция | опция | по умолчанию false; GUI-payload вне области, контроллер не запускается в песочнице |
 | Job commit/CPU/wall/output | да | да | да | лимиты профиля, CLI может только уменьшать |
+| AppContainer / per-run HKCU и профиль | да | да | да | отдельный package SID для каждого UUID, нет capabilities |
+| WFP network deny | да | да | да | 8 динамических ALE-фильтров IPv4/IPv6 по package SID; fail-closed |
 
 ## Рантаймы
 
@@ -36,6 +38,6 @@
 
 ## Известные ограничения
 
-- Сеть не блокируется автоматически; используйте внешний firewall/VM.
-- Нет AppContainer/LPAC/Hyper-V, GUI-payload, GPU, x86/ARM64 payload; нативный GUI-контроллер доступен только на Windows.
-- Полная Windows runtime/VM acceptance не выполнялась в Linux-среде разработки; cross-compilation проверяет сборку, не поведение Win32. Hosted Windows CI отдельно выполняет базовый smoke; это не проверка всей матрицы или совместимости рантаймов.
+- Сеть блокируется автоматически WFP по package SID; BFE и ProfSvc обязательны. Внешний firewall не нужен.
+- Используется обычный AppContainer; LPAC/Hyper-V, GUI-payload, GPU, x86/ARM64 payload не поддерживаются; нативный GUI-контроллер доступен только на Windows.
+- Полная Windows runtime/VM acceptance не выполнялась в Linux-среде разработки; cross-compilation проверяет сборку, не поведение Win32. Hosted Windows CI запускает автоматическую приёмку в Windows Server 2022; Windows 10/11, ручной GUI и совместимость рантаймов требуют отдельной VM-матрицы. См. [Windows-приёмку](windows-acceptance.md).

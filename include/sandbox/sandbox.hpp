@@ -133,7 +133,7 @@ struct RunnerConfig {
     std::string profiles_file;
     std::string log_file;
     bool require_identity = true;
-    bool allow_system_token = false; // Explicitly weaker, only for service-owned experiments.
+    bool allow_system_token = false; // Legacy field; Windows isolation rejects true (no SYSTEM-token fallback).
     std::uint32_t max_parallel = 4;
     std::uint32_t max_history = 100;
 };

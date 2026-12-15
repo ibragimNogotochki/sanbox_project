@@ -134,27 +134,90 @@ std::string account_sid(const std::string &name) {
 std::wstring security_descriptor_admin() {
     return L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 }
-std::wstring security_descriptor(const std::string &sid, bool pipe, bool directory, bool traverse_only) {
+std::wstring security_descriptor(const std::string &sid, bool pipe, bool directory, bool traverse_only,
+                                  const std::string &package) {
     std::wstring base = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)";
     if (directory)
         base = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-    if (!sid.empty()) {
+    auto append = [&](const std::string &principal) {
+        if (principal.empty())
+            return;
         if (traverse_only)
-            base += L"(A;;0x1000a0;;;" + wide_from_utf8(sid) + L")";
+            base += L"(A;;0x1000a0;;;" + wide_from_utf8(principal) + L")";
         else if (pipe)
-            base += L"(A;;GA;;;" + wide_from_utf8(sid) + L")";
+            base += L"(A;;GA;;;" + wide_from_utf8(principal) + L")";
         else if (directory)
-            base += L"(A;OICI;0x1301bf;;;" + wide_from_utf8(sid) + L")";
+            base += L"(A;OICI;0x1301bf;;;" + wide_from_utf8(principal) + L")";
         else
-            base += L"(A;;0x1301bf;;;" + wide_from_utf8(sid) + L")";
-    }
+            base += L"(A;;0x1301bf;;;" + wide_from_utf8(principal) + L")";
+    };
+    append(sid);
+    append(package);
     if (directory)
         base += L"S:(ML;OICI;NW;;;LW)";
-    else if (pipe)
-        base += L"S:(ML;;NW;;;LW)";
     else
         base += L"S:(ML;;NW;;;LW)";
     return base;
+}
+void grant_run_traversal(const std::filesystem::path &path, const std::string &identity) {
+    auto wide = path.wstring();
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    auto code = GetNamedSecurityInfoW(wide.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl,
+                                      nullptr, &descriptor);
+    if (code != ERROR_SUCCESS)
+        throw Error(process_error("GetNamedSecurityInfo run parent", code));
+    LocalMemory memory(descriptor);
+    if (!dacl) // A null DACL already allows traversal; never replace it with a restrictive DACL.
+        return;
+    std::vector<std::vector<unsigned char>> principals;
+    principals.reserve(2);
+    principals.push_back(sid_bytes(account_sid(identity)));
+    principals.push_back(sid_bytes("S-1-15-2-1")); // ALL APPLICATION PACKAGES; traverse only, no listing/inheritance.
+    std::vector<EXPLICIT_ACCESSW> entries;
+    for (auto &principal : principals) {
+        bool present = false;
+        for (DWORD index = 0; index < dacl->AceCount; ++index) {
+            void *raw = nullptr;
+            if (!GetAce(dacl, index, &raw))
+                win_check(false, "GetAce run parent");
+            auto header = static_cast<ACE_HEADER *>(raw);
+            if (header->AceType != ACCESS_ALLOWED_ACE_TYPE || (header->AceFlags & INHERIT_ONLY_ACE))
+                continue;
+            auto ace = static_cast<ACCESS_ALLOWED_ACE *>(raw);
+            if ((ace->Mask & 0x1000a0) == 0x1000a0 && EqualSid(&ace->SidStart, principal.data())) {
+                present = true;
+                break;
+            }
+        }
+        if (!present) {
+            EXPLICIT_ACCESSW entry{};
+            entry.grfAccessPermissions = 0x1000a0;
+            entry.grfAccessMode = GRANT_ACCESS;
+            entry.grfInheritance = NO_INHERITANCE;
+            entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+            entry.Trustee.ptstrName = reinterpret_cast<LPWSTR>(principal.data());
+            entries.push_back(entry);
+        }
+    }
+    if (entries.empty())
+        return;
+    PACL updated = nullptr;
+    code = SetEntriesInAclW(static_cast<ULONG>(entries.size()), entries.data(), dacl, &updated);
+    if (code != ERROR_SUCCESS)
+        throw Error(process_error("SetEntriesInAcl run parent", code));
+    LocalMemory acl_memory(updated);
+    SECURITY_DESCRIPTOR_CONTROL control = 0;
+    DWORD revision = 0;
+    if (!GetSecurityDescriptorControl(descriptor, &control, &revision))
+        win_check(false, "GetSecurityDescriptorControl run parent");
+    auto flags = DACL_SECURITY_INFORMATION;
+    if (control & SE_DACL_PROTECTED)
+        flags |= PROTECTED_DACL_SECURITY_INFORMATION;
+    code = SetNamedSecurityInfoW(wide.data(), SE_FILE_OBJECT, flags, nullptr, nullptr, updated, nullptr);
+    if (code != ERROR_SUCCESS)
+        throw Error(process_error("SetNamedSecurityInfo run parent", code));
 }
 void secure_named_object(const std::wstring &path, const std::wstring &sddl, bool file) {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -233,24 +296,33 @@ void prepare_run_directory(const std::filesystem::path &root, const std::string 
     std::filesystem::create_directories(root, ec);
     if (ec)
         throw Error("cannot create run directory: " + ec.message());
-    auto sid = separate_identity ? account_sid(identity) : std::string("S-1-5-32-545");
+    auto package = run_package_sid(path_string(root.filename()));
+    std::wstring identity_traversal;
     try {
-        auto root_descriptor =
-            L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" + wide_from_utf8(sid) + L")S:(ML;OICI;NW;;;LW)";
+        if (separate_identity) {
+            grant_run_traversal(path_from_utf8(service_data_root()), identity);
+            grant_run_traversal(root.parent_path(), identity);
+            // CreateProcessAsUser also checks the base token's access to the image and its ancestors.
+            // The account gets traversal only; all state files remain package-SID-only.
+            identity_traversal = L"(A;;0x1000a0;;;" + wide_from_utf8(account_sid(identity)) + L")";
+        }
+        auto root_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;" + wide_from_utf8(package) +
+                               L")" + identity_traversal + L"S:(ML;OICI;NW;;;LW)";
         secure_named_object(wide, root_descriptor);
-        for (const auto *sub : {L"work", L"tmp", L"out"}) {
+        for (const auto *sub : {L"work", L"tmp", L"profile", L"out"}) {
             auto dir = root / sub;
             std::filesystem::create_directory(dir, ec);
             if (ec)
                 throw Error("cannot create run subdirectory: " + ec.message());
             if (std::wstring(sub) == L"work") {
-                auto work_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x12017f;;;" + wide_from_utf8(sid) +
-                                       L")(A;OICIIO;0x1301bf;;;" + wide_from_utf8(sid) + L")S:(ML;OICI;NW;;;LW)";
+                auto work_descriptor = L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x12017f;;;" + wide_from_utf8(package) +
+                                       L")" + identity_traversal + L"(A;OICIIO;0x1301bf;;;" + wide_from_utf8(package) +
+                                       L")S:(ML;OICI;NW;;;LW)";
                 secure_named_object(dir.wstring(), work_descriptor);
             } else if (std::wstring(sub) == L"out")
                 secure_named_object(dir.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)S:(ML;OICI;NW;;;LW)");
             else
-                secure_named_object(dir.wstring(), security_descriptor(sid, false, true));
+                secure_named_object(dir.wstring(), security_descriptor("", false, true, false, package));
         }
     } catch (...) {
         std::error_code ignored;
@@ -262,22 +334,32 @@ void cleanup_run_directory(const std::filesystem::path &root) {
     if (root.empty() || !is_valid_run_id(path_string(root.filename())))
         throw Error("refusing to clean invalid run directory");
     std::error_code ec;
-    if (!std::filesystem::exists(root, ec))
+    auto status = std::filesystem::symlink_status(root, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory)
+        throw Error("cannot inspect run directory: " + ec.message());
+    if (!std::filesystem::exists(status))
         return;
+    if (std::filesystem::is_symlink(status)) {
+        std::filesystem::remove(root, ec);
+        if (ec)
+            throw Error("cannot remove run directory link: " + ec.message());
+        return;
+    }
     clear_readonly(root);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 8; ++i) {
         ec.clear();
         std::filesystem::remove_all(root, ec);
         if (!ec)
             return;
-        if (i < 2)
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (i < 7)
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     if (MoveFileExW(root.wstring().c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT))
         throw Error("cleanup deferred until reboot: " + ec.message());
     throw Error("cleanup failed: " + ec.message());
 }
-std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid) {
+std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid,
+                          const std::string &package) {
     auto source = std::filesystem::path(wide_from_utf8(executable));
     wchar_t directory[32768];
     auto length = GetWindowsDirectoryW(directory, 32768);
@@ -286,7 +368,12 @@ std::string copy_payload(const std::string &executable, const std::filesystem::p
     std::wstring system_root(directory);
     if (under(source.wstring(), system_root))
         return executable;
-    auto image_descriptor = L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;" + wide_from_utf8(sid) + L")S:(ML;;NW;;;ME)";
+    std::wstring image_descriptor = L"D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+    if (!sid.empty())
+        image_descriptor += L"(A;;0x1200a9;;;" + wide_from_utf8(sid) + L")";
+    if (!package.empty())
+        image_descriptor += L"(A;;0x1200a9;;;" + wide_from_utf8(package) + L")";
+    image_descriptor += L"S:(ML;;NW;;;ME)";
     auto destination = work / source.filename();
     std::error_code ec;
     auto source_size = std::filesystem::file_size(source, ec);
@@ -332,7 +419,7 @@ std::wstring environment_block(const LaunchContext &context, const std::string &
     if (!length || length >= 32768)
         throw Error("GetWindowsDirectory failed");
     std::wstring system_root(system);
-    std::wstring profile = wide_from_utf8(service_data_root()) + L"\\profile";
+    std::wstring profile = (context.run_root / L"profile").wstring();
     std::wstring work = (context.run_root / L"work").wstring();
     std::wstring tmp = (context.run_root / L"tmp").wstring();
     std::map<std::wstring, std::wstring> env{{L"PATH", system_root + L"\\System32;" + system_root},

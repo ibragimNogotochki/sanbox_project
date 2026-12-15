@@ -538,6 +538,8 @@ void validate_profile(const Profile &p) {
     // binaries with dynamic-code protection.
 }
 void validate_config(const RunnerConfig &c) {
+    if (is_windows() && (!c.require_identity || c.allow_system_token))
+        throw Error("Windows isolation requires require_identity=true and allow_system_token=false");
     if (c.max_parallel == 0 || c.max_parallel > 32)
         throw Error("max_parallel must be 1..32");
     if (c.max_history == 0 || c.max_history > 1000)

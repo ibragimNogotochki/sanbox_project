@@ -60,6 +60,8 @@ struct WindowsIdentity {
 };
 WindowsIdentity ensure_identity(const std::string &name, bool create);
 void provision_identity(const std::string &name);
+void cleanup_stale_run_state(const RunnerConfig &config);
+bool cleanup_run_state(const RunnerConfig &config, const std::string &run_id);
 void install_service(const std::string &executable);
 void uninstall_service();
 void start_service();

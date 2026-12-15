@@ -162,16 +162,16 @@ void create_data_dirs(const std::string &sid) {
     std::filesystem::create_directories(root, ec);
     if (ec)
         throw Error("cannot create service data root: " + ec.message());
-    secure_named_object(root.wstring(),
-                        L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1000a0;;;" + wide_from_utf8(sid) + L")");
-    for (const auto *name : {L"runs", L"payloads", L"profile"}) {
+    secure_named_object(root.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1000a0;;;" +
+                                           wide_from_utf8(sid) + L")(A;;0x1000a0;;;S-1-15-2-1)");
+    for (const auto *name : {L"runs", L"payloads", L"profile", L"state"}) {
         auto path = root / name;
         std::filesystem::create_directories(path, ec);
         if (ec)
             throw Error("cannot create service data directory: " + ec.message());
         if (std::wstring(name) == L"runs")
-            secure_named_object(path.wstring(),
-                                L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1000a0;;;" + wide_from_utf8(sid) + L")");
+            secure_named_object(path.wstring(), L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1000a0;;;" +
+                                                   wide_from_utf8(sid) + L")(A;;0x1000a0;;;S-1-15-2-1)");
         else
             secure_named_object(path.wstring(), security_descriptor_admin());
     }
@@ -250,19 +250,28 @@ void provision_identity(const std::string &name) {
     }
 }
 
-Handle restricted_token(const RunnerConfig &config) {
+Handle identity_logon(const std::string &name) {
+    ensure_identity(name, false);
+    auto password = load_password(name);
+    Handle logon;
+    if (!LogonUserW(wide_from_utf8(name).c_str(), L".", password.value.data(), LOGON32_LOGON_BATCH,
+                    LOGON32_PROVIDER_DEFAULT, logon.address()))
+        win_check(false, "LogonUser (batch)");
+    return logon;
+}
+Handle restricted_token(const RunnerConfig &config, HANDLE logon) {
     Handle primary;
     std::string restrict_sid = "S-1-5-32-545";
     if (config.require_identity && !config.allow_system_token) {
         auto identity = ensure_identity(config.identity, false);
         restrict_sid = identity.sid;
-        auto password = load_password(config.identity);
-        Handle logon;
-        if (!LogonUserW(wide_from_utf8(config.identity).c_str(), L".", password.value.data(), LOGON32_LOGON_BATCH,
-                        LOGON32_PROVIDER_DEFAULT, logon.address()))
-            win_check(false, "LogonUser (batch)");
+        Handle owned;
+        if (!logon) {
+            owned = identity_logon(config.identity);
+            logon = owned.get();
+        }
         HANDLE duplicated = nullptr;
-        if (!DuplicateTokenEx(logon.get(), MAXIMUM_ALLOWED, nullptr, SecurityImpersonation, TokenPrimary, &duplicated))
+        if (!DuplicateTokenEx(logon, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation, TokenPrimary, &duplicated))
             win_check(false, "DuplicateTokenEx");
         primary.reset(duplicated);
     } else {

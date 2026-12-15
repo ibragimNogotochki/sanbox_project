@@ -109,20 +109,20 @@ Get-Content C:\ProgramData\Sandbox\sandbox.log -Tail 30
 .\scripts\windows-smoke.ps1 -BuildDir .\build-vs -Setup -StrictOnly -ConfirmDisposableVM
 ```
 
-Если `ping` работает, но команда возвращает `internal_error`, ищите причину в поле `error` и логе службы. Если там `SetSecurityInfo: 5 Access is denied`, обновите сборку: старые версии повторно применяли ACL к дескрипторам `CreatePipe`, которые не имеют права `WRITE_DAC`. Теперь ACL и Low SACL задаются при создании pipe. Если служба была установлена из другого каталога сборки, проверьте `sc.exe qc SandboxRunner`: `--install` не меняет путь уже зарегистрированной службы.
+Если `ping` работает, но команда возвращает `internal_error`, ищите причину в поле `error` и логе службы. Если там `SetSecurityInfo: 5 Access is denied`, обновите сборку: старые версии повторно применяли ACL к дескрипторам `CreatePipe`, которые не имеют права `WRITE_DAC`. Теперь ACL и Low SACL задаются при создании pipe. Если служба была установлена из другого каталога сборки, остановите её, дождитесь `Stopped` и повторите `--install`: путь и зависимости обновляются. Проверить можно через `sc.exe qc SandboxRunner`.
 
 ## `CreateProcessAsUser`: 1314 / 5
 
 - Служба должна работать как LocalSystem; `--console` от обычного пользователя не заменяет SCM-службу.
 - Проверьте `SeAssignPrimaryTokenPrivilege` и `SeIncreaseQuotaPrivilege` у службы.
 - `--setup` должен выдать `SeBatchLogonRight` учётке `sbx_user`; интерактивный/RDP/сетевой вход намеренно запрещён.
-- `allow_system_token=true` — только явный fallback LocalSystem; он не заменяет отдельную учётку для production.
+- `allow_system_token=true` отклоняется на Windows; обязательны отдельная учётка и AppContainer.
 
 ## `ACCESS_DENIED` на работе с `work`/pipe
 
 - `work/tmp/out` и pipe должны иметь Low SACL. Проверьте ACL на `C:\ProgramData\Sandbox\runs\<UUID>` во время запуска (каталог удаляется после завершения).
-- Родитель `runs` должен давать sandbox SID только traverse, а per-run каталог — modify без наследования сверху.
-- Если payload пытается писать в `%USERPROFILE%`, это ожидаемый отказ: профиль намеренно защищён.
+- Родитель `runs` должен давать sandbox SID и All Application Packages только traverse. Per-run каталог и `work` дают общей учётке только обход, без перечисления или доступа к чужим state-файлам; текущий package SID получает доступ к своему состоянию.
+- `%USERPROFILE%` теперь одноразовый и доступен текущему package SID на запись. Общий `C:\ProgramData\Sandbox\profile` остаётся защищённым; A2 проверяет его.
 
 ## `strict` не запускает пользовательский EXE
 
@@ -145,13 +145,13 @@ Job notification при 90% даёт `memory_limit`. Если `VirtualAlloc`/com
 
 ## Сеть
 
-Сеть не блокируется автоматически. В VM можно выполнить:
+Сеть блокируется автоматически динамической WFP-политикой. Проверьте, что службы `BFE` и `ProfSvc` запущены; `SandboxRunner` зависит от них. Если WFP/AppContainer не удалось установить или проверить, payload не стартует и результат содержит `internal_error`. В VM можно выполнить:
 
 ```powershell
-.\scripts\configure-firewall.ps1 -Identity sbx_user
+.\scripts\windows-isolation.ps1 -BuildDir .\build -ConfirmDisposableVM
 ```
 
-Проверьте правило в Windows Firewall и протестируйте outbound-доступ из payload. Для гарантированной границы нужен WFP/AppContainer/VM; скрипт не вызывается службой автоматически.
+Скрипт проверяет TCP/UDP loopback, bind/listen, IPv4/IPv6 и наличие/удаление 8 WFP-фильтров. Внешний firewall не нужен.
 
 ## Linux
 

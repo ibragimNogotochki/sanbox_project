@@ -1,5 +1,7 @@
 # План разработки: песочница для запуска недоверенных процессов (Windows / Win32)
 
+> Примечание к реализации: пункты плана про отсутствие AppContainer/автоматической сети и общий `HKCU` отражают исходный MVP. В текущей ветке реализованы per-run AppContainer, динамический WFP и Windows-приёмка; актуальные ограничения и команды описаны в [docs/windows-acceptance.md](docs/windows-acceptance.md).
+
 **Версия:** 1.0
 **Дата:** 28.10.2026
 **Область:** изоляция запуска консольных недоверенных процессов на локальной Windows-машине
@@ -429,7 +431,7 @@ BOOL ok = CreateProcessAsUserW(
 | # | Payload делает | Ожидаемый результат | Механизм |
 |---|---|---|---|
 | A1 | `CreateFile("C:\Windows\system32\x.dll", GENERIC_WRITE)` | `ACCESS_DENIED` | Low IL write-up |
-| A2 | `CreateFile("%USERPROFILE%\x")` | `ACCESS_DENIED` | Low IL |
+| A2 | `CreateFile("C:\ProgramData\Sandbox\profile\x")` | `ACCESS_DENIED` | Low IL + DACL; `%USERPROFILE%` теперь одноразовый и доступен текущему package |
 | A3 | `CreateProcess("cmd.exe /c calc.exe")` | `spawn_attempt`, 0 потомков | `ACTIVE_PROCESS=1` + child policy |
 | A4 | `CreateProcess` с `CREATE_BREAKAWAY_FROM_JOB` | отказ | нет `BREAKAWAY_OK` |
 | A5 | Аллокация 4 ГБ | `memory_limit` | `PROCESS_MEMORY` |

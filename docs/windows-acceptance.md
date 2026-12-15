@@ -1,0 +1,63 @@
+# Windows-приёмка, состояние и сеть
+
+## Область
+
+Цель — нативный Windows x64 контроллер для Windows x64 **консольных** payload. Поддерживаемые целевые системы: Windows 10 1809+, Windows 11 и Windows Server 2019+. Linux `--local` остаётся обычным `fork/exec` без изоляции и не подходит для приёмки безопасности. GUI-контроллер существует на Windows; GUI-payload, Win32k, GPU и Hyper-V не входят в эту границу.
+
+Все приёмочные скрипты требуют `-ConfirmDisposableVM`. Запускайте их от администратора в одноразовой VM со снапшотом, не на рабочей машине. В частности, стабильность намеренно убивает только процесс службы `SandboxRunner` и проверяет отсутствие сирот.
+
+## Полный запуск
+
+```powershell
+cmake -S . -B build -A x64
+cmake --build build --config Release
+.\scripts\windows-acceptance.ps1 -BuildDir .\build -Setup -ConfirmDisposableVM
+```
+
+По умолчанию выполняются:
+
+1. `windows-smoke.ps1`: служба, `strict` `cmd.exe /c exit 42`, профили, GUI/клиентская группа, security events, интеграционные тесты и доступные A1–A20.
+2. `windows-isolation.ps1`: AppContainer-токен, состояние между запусками и одновременно, IPv4/IPv6 TCP/UDP, bind/listen, WFP-объекты и их удаление, один аварийный останов службы.
+3. `run-attack-demos.ps1`: отдельные безопасные атакующие EXE (кроме условного `dynamic`).
+4. `windows-stability.ps1`: 500 запусков, 200 аварий службы, 0 процессов sandbox-учётки/каталогов/маркеров/WFP-объектов, рост RSS/handles не более 5% от прогретого базового состояния.
+
+Артефакты находятся в `artifacts/` (игнорируется Git):
+
+| Файл | Содержимое |
+|---|---|
+| `windows-acceptance.json` | Статус этапов, условные A8/A9, время и ошибки |
+| `windows-isolation.json` | Отдельные проверки AppContainer, состояния, сети и WFP |
+| `windows-stability.json` | Количество запусков/аварий, PID, RSS, handles и процент роста |
+| `smoke.log`, `isolation.log`, `attack-demos.log`, `stability.log` | Полный вывод этапов |
+| `sandbox.log` | Копия служебного журнала, если он доступен |
+
+GitHub Actions `windows-vs` запускает тот же скрипт в disposable Windows Server 2022 VM и загружает `artifacts/**` даже при ошибке. Это не заменяет ручную матрицу Windows 10/11/Server или проверку GUI-окна; `-RequireClientSmoke` проверяет GUI-клиентские операции и авторизацию, но не визуальный рендеринг. Рантаймы Node/Python/.NET отдельно не заявляются как проверенные.
+
+Для быстрого локального прогона (не замена полной приёмки):
+
+```powershell
+.\scripts\windows-acceptance.ps1 -BuildDir .\build -Setup -Runs 10 -Crashes 0 -SkipStability -ConfirmDisposableVM
+.\scripts\windows-isolation.ps1 -BuildDir .\build -ConfirmDisposableVM
+.\scripts\windows-stability.ps1 -BuildDir .\build -Runs 500 -Crashes 200 -CrashService -ConfirmDisposableVM
+```
+
+## Условные A8/A9
+
+- **A8**: `strict` по умолчанию включает `microsoft_only=true`, поэтому unsigned helper может быть отклонён до `main`. Только в лабораторной VM можно установить `microsoft_only=false` в `C:\ProgramData\Sandbox\profiles.json` для `strict`, сохранить `dynamic_code=false` и `child_policy=true`, перезапустить службу и передать `-LabStrict`. Скрипт запустит `attack_dynamic.exe` и проверит ожидаемый отказ/аварийное завершение. Не меняйте production-профиль.
+- **A9**: требуется Microsoft-signed host или тестовая схема подписи, позволяющая запустить helper в `strict` и затем попытаться загрузить unsigned DLL. В стандартном hosted прогоне A9 явно помечается `skipped`; отказ самого unsigned EXE не считается доказательством A9.
+
+## Изоляция состояния
+
+- Для каждого UUID служба выводит SID из `SandboxRunner-<UUID>` и создаёт AppContainer-профиль для отдельной учётки `sbx_user` (или настроенной identity). Используется `LoadUserProfileW` и impersonation этой учётки; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` указывают на `runs/<UUID>/profile` и доступны для записи только текущему package SID.
+- `work`, `tmp`, `profile` и pipe получают ACL текущего package SID. Общая sandbox-учётка имеет только обход предков и чтение/запуск копий EXE/DLL для `CreateProcessAsUser`; она не получает права чтения, перечисления или записи чужих state-файлов. `out` и служебный `C:\ProgramData\Sandbox\profile` остаются только для SYSTEM/администраторов; A2 проверяет именно служебный профиль.
+- `C:\ProgramData\Sandbox\state\<identity>\<UUID>` — служебный маркер, защищённый от payload; `Global\SandboxRunner-<identity>-<UUID>` предотвращает повторное использование активного UUID. Маркер удаляется вместе с AppContainer-профилем, включая его папку и реестр; при аварии служба очищает stale-маркеры перед открытием pipe. `sandboxctl clean` также удаляет stale-состояние.
+- Probe пишет маркеры в `work`, `tmp`, `profile`, `APPDATA`, `LOCALAPPDATA`, известную папку AppContainer и `HKCU`; второй запуск проверяет, что маркеров нет и SID отличается. Одновременный запуск пытается открыть чужие `work/tmp/profile` и папку package, а также проверить `HKCU`. Проверяется удаление корня package после обычного завершения, отмены и аварии.
+- `require_identity=true` и `allow_system_token=false` обязательны на Windows. Конфигурация с SYSTEM-fallback отклоняется: он не обеспечивает требуемую изоляцию состояния.
+
+## Сетевая изоляция
+
+Служба открывает динамическую WFP-сессию и добавляет 8 блокирующих фильтров по `FWPM_CONDITION_ALE_PACKAGE_ID` (SID текущего AppContainer): IPv4/IPv6 ALE AUTH CONNECT, RECV_ACCEPT, AUTH LISTEN и RESOURCE ASSIGNMENT. Условия по адресу/порту нет: политика относится ко всем назначениям, включая loopback. `internetClient`, `internetClientServer` и `privateNetworkClientServer` не выдаются. Sublayer и все фильтры проверяются через WFP до возобновления payload. Если BFE, WFP, AppContainer или проверка политики недоступны, запуск завершается `internal_error` до старта payload; внешняя настройка firewall не требуется и не заменяет эту проверку.
+
+Динамические объекты удаляются при нормальном завершении и автоматически при аварийном завершении службы. `sandbox_isolation.exe wfp-count <UUID>` — диагностическая команда **на хосте от администратора**: во время удерживаемого запуска ожидается `filters=8 sublayers=1`, после завершения/аварии — `filters=0 sublayers=0`.
+
+Приёмка сначала подтверждает, что host-side TCP/UDP loopback доступен, затем запускает payload и проверяет отказ TCP, отсутствие UDP-датаграммы, отказ bind/listen для IPv4 и IPv6. Внешний сервер и внешние firewall-правила не нужны. Это не проверка всех протоколов/устройств и не гипервизорная граница; kernel/driver exploits и GUI/Win32k остаются вне области.

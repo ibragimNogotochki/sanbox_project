@@ -36,13 +36,8 @@ int a1() {
     return denied(code, {ERROR_ACCESS_DENIED});
 }
 int a2() {
-    wchar_t profile[32768];
-    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", profile, 32768);
-    if (!n) {
-        report("A2", GetLastError());
-        return 99;
-    }
-    auto path = std::wstring(profile) + L"\\sandbox-runner-attack.tmp";
+    // USERPROFILE is intentionally writable and unique per run. Probe the protected service profile instead.
+    auto path = std::wstring(L"C:\\ProgramData\\Sandbox\\profile\\sandbox-runner-attack.tmp");
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
         CloseHandle(h);

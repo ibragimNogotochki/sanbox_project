@@ -1,3 +1,4 @@
+# Legacy optional outbound rule. Windows SandboxRunner now installs per-run WFP rules automatically; this is not required.
 param(
     [string]$Identity = 'sbx_user',
     [switch]$Remove
