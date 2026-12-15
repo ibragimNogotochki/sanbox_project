@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -358,22 +359,59 @@ void restore_payload_environment(HANDLE process, const std::wstring &environment
     if (std::memcmp(current.data(), environment.data(), bytes) != 0)
         throw Error("AppContainer environment readback mismatch");
 }
+std::future<HRESULT> profile_operation(std::wstring name, bool create) {
+    std::promise<HRESULT> promise;
+    auto future = promise.get_future();
+    std::thread([name = std::move(name), create, promise = std::move(promise)]() mutable {
+        HRESULT hr;
+        if (create) {
+            PSID sid = nullptr;
+            hr = CreateAppContainerProfile(name.c_str(), L"SandboxRunner diagnostic", L"Temporary caller-context probe",
+                                           nullptr, 0, &sid);
+            if (sid)
+                FreeSid(sid);
+        } else
+            hr = DeleteAppContainerProfile(name.c_str());
+        promise.set_value(hr);
+    }).detach();
+    return future;
+}
 std::string system_package_probes(HANDLE token, HANDLE logon, const std::wstring &name, const std::string &package,
                                   const std::wstring &application, const std::wstring &command, const std::wstring &work,
                                   const std::wstring &environment, SECURITY_CAPABILITIES &capabilities,
-                                  const std::array<HANDLE, 3> &handles) {
-    PSID created = nullptr;
-    auto hr = CreateAppContainerProfile(name.c_str(), L"SandboxRunner diagnostic", L"Temporary caller-context probe",
-                                        nullptr, 0, &created);
-    if (created)
-        FreeSid(created);
+                                  const std::array<HANDLE, 3> &handles, const std::function<void(const std::string &)> &log) {
+    log("APP_DIAGNOSTIC caller profile create start");
+    auto creation = profile_operation(name, true);
+    if (creation.wait_for(std::chrono::seconds(3)) != std::future_status::ready) {
+        log("APP_DIAGNOSTIC caller profile create timeout");
+        return "system_profile=timeout";
+    }
+    auto hr = creation.get();
+    log("APP_DIAGNOSTIC caller profile create result=" + std::to_string(static_cast<unsigned>(hr)));
     if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
         return "system_profile=hr(" + std::to_string(static_cast<unsigned>(hr)) + ")";
     struct Cleanup {
-        const std::wstring &name;
-        bool owned;
-        ~Cleanup() { if (owned) DeleteAppContainerProfile(name.c_str()); }
-    } cleanup{name, SUCCEEDED(hr)};
+        std::wstring name;
+        bool owned, finished = false;
+        std::string status = "not-created";
+        const std::function<void(const std::string &)> &log;
+        void finish() {
+            if (!owned || finished)
+                return;
+            finished = true;
+            log("APP_DIAGNOSTIC caller profile delete start");
+            auto deletion = profile_operation(name, false);
+            if (deletion.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+                status = "timeout";
+                log("APP_DIAGNOSTIC caller profile delete timeout");
+                return;
+            }
+            auto result = deletion.get();
+            status = std::to_string(static_cast<unsigned>(result));
+            log("APP_DIAGNOSTIC caller profile delete result=" + status);
+        }
+        ~Cleanup() { finish(); }
+    } cleanup{name, SUCCEEDED(hr), false, "not-created", log};
     auto probe = [&](HANDLE selected, bool own) {
         AttributeList attrs;
         attrs.init(2);
@@ -401,20 +439,35 @@ std::string system_package_probes(HANDLE token, HANDLE logon, const std::wstring
                                              env, work.c_str(), &si.StartupInfo, &pi);
         if (!ok)
             return std::to_string(GetLastError());
-        TerminateProcess(pi.hProcess, 1);
-        WaitForSingleObject(pi.hProcess, 5000);
+        if (!TerminateProcess(pi.hProcess, 1)) {
+            auto code = GetLastError();
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return "terminate(" + std::to_string(code) + ")";
+        }
+        auto wait = WaitForSingleObject(pi.hProcess, 1000);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        return std::string("ok");
+        return wait == WAIT_OBJECT_0 ? std::string("ok") : "wait(" + std::to_string(wait) + ")";
     };
-    return "system_profile=" + std::to_string(static_cast<unsigned>(hr)) + "; system_folder=" + package_folder(nullptr, package) +
-           "; system_restricted=" + probe(token, false) + "; system_base=" + probe(logon, false) +
-           "; system_process=" + probe(nullptr, true);
+    auto folder = package_folder(nullptr, package);
+    log("APP_DIAGNOSTIC caller folder=" + folder);
+    auto restricted = probe(token, false);
+    log("APP_DIAGNOSTIC caller restricted=" + restricted);
+    auto base = probe(logon, false);
+    log("APP_DIAGNOSTIC caller base=" + base);
+    auto own = probe(nullptr, true);
+    log("APP_DIAGNOSTIC caller process=" + own);
+    cleanup.finish();
+    return "system_profile=" + std::to_string(static_cast<unsigned>(hr)) + "; system_folder=" + folder +
+           "; system_restricted=" + restricted + "; system_base=" + base + "; system_process=" + own +
+           "; system_cleanup=" + cleanup.status;
 }
 std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &application, const std::wstring &command,
                            const std::wstring &environment, const std::wstring &payload_environment,
                            const std::wstring &work, const STARTUPINFOEXW &base, SECURITY_CAPABILITIES &capabilities,
-                           const std::array<HANDLE, 3> &handles, const std::wstring &package_name, const std::string &package) {
+                           const std::array<HANDLE, 3> &handles, const std::wstring &package_name, const std::string &package,
+                           const std::function<void(const std::string &)> &log) {
     auto probe = [&](const char *name, HANDLE selected, const wchar_t *directory, void *env, int mode) {
         if (!selected)
             return std::string(name) + "=none";
@@ -473,7 +526,7 @@ std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &applic
            probe("impersonate", token, work.c_str(), env, 9) + "; " +
            probe("impersonate_restricted", token, work.c_str(), env, 10) + "; " +
            system_package_probes(token, logon, package_name, package, application, command, work, environment,
-                                 capabilities, handles) + "]";
+                                 capabilities, handles, log) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
     DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |
@@ -887,7 +940,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
             command = windows_command_line(executable, context.arguments);
             probes = launch_probes(token.get(), state.logon(), application, command, environment, payload_environment,
                                    work, si, capabilities, handles, L"SandboxRunner-" + wide_from_utf8(context.run_id),
-                                   state.package_sid());
+                                   state.package_sid(), context.log);
         }
         throw Error(launch_failure(last, token.get(), state.logon(), identity, group, state.package_sid(), executable, work) +
                     "; local_appdata=" + utf8_from_wide(local_appdata) + probes);
