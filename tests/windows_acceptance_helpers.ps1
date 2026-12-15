@@ -33,6 +33,8 @@ $report = [ordered]@{ stages = [Collections.Generic.List[object]]::new() }
 $script:reports = 0
 function Write-Report { $script:reports++ }
 $mock = Join-Path $ArtifactsDir 'stage.ps1'
+$noisyMock = Join-Path $ArtifactsDir 'noisy.ps1'
+$failedMock = Join-Path $ArtifactsDir 'failed.ps1'
 $boundPath = Join-Path $ArtifactsDir 'bound.json'
 $oldBound = $env:SANDBOX_ACCEPTANCE_TEST_BOUND
 $env:SANDBOX_ACCEPTANCE_TEST_BOUND = $boundPath
@@ -77,7 +79,7 @@ try {
             if ($stageNames -notcontains $key) { throw "$stage forwards unknown parameter $key to $($stageScripts[$stage])" }
         }
         $ok = Invoke-Stage -Name $stage -Script $mock -Parameters $parameters
-        if (-not $ok) { throw "$stage failed: $($report.stages[-1] | ConvertTo-Json -Compress)" }
+        if ($ok -isnot [bool] -or -not $ok) { throw "$stage failed or returned non-boolean output: $($report.stages[-1] | ConvertTo-Json -Compress)" }
         $bound = Get-Content -LiteralPath $boundPath -Raw | ConvertFrom-Json
         if ($bound.BuildDir -ne $options.BuildDir -or $bound.ConfirmDisposableVM -ne $true) { throw "$stage did not bind named parameters: $($bound | ConvertTo-Json -Compress)" }
         switch ($stage) {
@@ -99,6 +101,16 @@ try {
     if ($smoke.ContainsKey('Setup') -or $smoke.ContainsKey('RequireClientSmoke') -or $smoke.ContainsKey('Attacks')) { throw 'Disabled smoke switches were forwarded' }
     if ($isolation.ContainsKey('CrashService') -or $stability.ContainsKey('CrashService')) { throw 'Disabled crash switches were forwarded' }
     if ($script:reports -ne 5) { throw "Expected five stage reports; got $script:reports" }
+    $noisy = Invoke-Stage -Name 'noisy' -Script $noisyMock
+    if ($noisy -isnot [bool] -or -not $noisy) { throw 'Successful stage output leaked into its return value.' }
+    $log = Get-Content -LiteralPath (Join-Path $ArtifactsDir 'noisy.log') -Raw
+    if ($log -notmatch 'stage host output' -or $log -notmatch 'stage success output') { throw 'Stage output was not logged.' }
+    $failed = Invoke-Stage -Name 'failure' -Script $failedMock
+    if ($failed -isnot [bool] -or $failed) { throw 'A failed stage with output must return exactly $false, not a truthy array.' }
+    if ($report.stages[-1].status -ne 'failed' -or $report.stages[-1].error -ne 'intentional stage failure') { throw 'Stage failure was not recorded.' }
+    $log = Get-Content -LiteralPath (Join-Path $ArtifactsDir 'failure.log') -Raw
+    if ($log -notmatch 'failing stage host output' -or $log -notmatch 'failing stage success output') { throw 'Failed stage output was not logged.' }
+    if ($script:reports -ne 7) { throw "Expected seven stage reports; got $script:reports" }
     Write-Host 'Windows acceptance helper tests passed.'
 } finally {
     if ($null -eq $oldBound) { Remove-Item Env:SANDBOX_ACCEPTANCE_TEST_BOUND -ErrorAction SilentlyContinue }

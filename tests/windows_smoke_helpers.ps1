@@ -39,4 +39,11 @@ $invalid = Invoke-SandboxJson -Executable $hostExe -Arguments (Get-TestArguments
 if ($invalid.ExitCode -ne 2 -or $null -ne $invalid.Result -or $invalid.Output -ne 'not-json') {
     throw "Invalid JSON diagnostics failed: $($invalid | ConvertTo-Json -Compress)"
 }
+$attackSource = Get-Content (Join-Path $PSScriptRoot 'attacks\attacks.cpp') -Raw
+$standaloneSource = Get-Content (Join-Path $PSScriptRoot 'attacks\attack_registry.cpp') -Raw
+if ($attackSource -notmatch 'L"SAM\\\\SAM"' -or $standaloneSource -notmatch 'L"SAM\\\\SAM"') {
+    throw 'Smoke and standalone A12 must probe the protected SAM subkey, not just the parent key.'
+}
+$stabilitySource = Get-Content (Join-Path $PSScriptRoot '..\scripts\windows-stability.ps1') -Raw
+if ($stabilitySource -match '\$pid\b') { throw 'Stability must not assign or use the read-only automatic $PID variable.' }
 Write-Host 'Windows smoke helper tests passed.'

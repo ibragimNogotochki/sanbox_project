@@ -55,7 +55,9 @@ function Invoke-Stage {
     $log = Join-Path $ArtifactsDir $entry.log
     $global:LASTEXITCODE = 0
     try {
-        & $Script @Parameters *>&1 | Tee-Object -FilePath $log
+        # Keep stage output in the log and console, not in the function's success stream.
+        # Otherwise a failed stage returns an array (logs plus $false), which is truthy.
+        & $Script @Parameters *>&1 | Tee-Object -FilePath $log | Out-Host
         if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { throw "$Name exited $LASTEXITCODE" }
     } catch {
         $entry.status = 'failed'

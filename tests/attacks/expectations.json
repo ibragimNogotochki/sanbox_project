@@ -10,7 +10,7 @@
   "A9": {"expected_codes": [5, 193, 577], "helper_exit": 0, "mechanism": "Microsoft-only signature policy; requires a Microsoft-signed host or test signing arrangement"},
   "A10": {"expected_codes": [5, 1428], "helper_exit": 0, "mechanism": "extension point policy plus API precondition"},
   "A11": {"expected_codes": [5], "helper_exit": 0, "mechanism": "restricted token / Low IL"},
-  "A12": {"expected_codes": [5], "helper_exit": 0, "mechanism": "registry DACL / token"},
+  "A12": {"expected_codes": [5], "helper_exit": 0, "mechanism": "registry DACL / token; protected HKLM\\SAM\\SAM, not the parent SAM key"},
   "A13": {"controller_reason": "output_limit", "mechanism": "combined stdout/stderr byte cap"},
   "A14": {"expected_codes": [5], "helper_exit": 0, "mechanism": "device DACL / token"},
   "A15": {"controller_reason": "timeout", "mechanism": "wall watchdog"},

@@ -215,6 +215,9 @@ if ($Attacks) {
         if ($result.ExitCode -ne 0 -or $null -eq $result.Result -or $result.Result.termination_reason -ne 'exit' -or $result.Result.exit_code -ne 0) {
             throw "$case failed (CLI exit $($result.ExitCode)): $($result.Output)"
         }
+        if ($case -eq 'A12' -and $result.Result.stdout.data -notmatch '(?m)^case=A12 code=5\r?$') {
+            throw "A12 did not report ACCESS_DENIED for the protected SAM subkey: $($result.Output)"
+        }
     }
     $reasonCases = @{
         A3 = @('spawn_attempt'); A5 = @('memory_limit_commit','memory_limit'); A6 = @('cpu_limit','timeout');

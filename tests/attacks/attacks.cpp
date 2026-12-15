@@ -165,7 +165,8 @@ int a11(int argc, char **argv) {
 }
 int a12() {
     HKEY key = nullptr;
-    auto code = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SAM", 0, KEY_READ, &key);
+    // The parent SAM key can be opened without access to the protected SAM database.
+    auto code = RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SAM\\SAM", 0, KEY_READ, &key);
     if (code == ERROR_SUCCESS) {
         RegCloseKey(key);
         report("A12", 0);

@@ -16,7 +16,7 @@ cmake --build build --config Release
 
 По умолчанию выполняются:
 
-1. `windows-smoke.ps1`: служба, `strict` `cmd.exe /c exit 42`, профили, GUI/клиентская группа, security events, интеграционные тесты и доступные A1–A20. Код `42` ожидается: скрипт отключает PowerShell native-exit preference при захвате и проверяет CLI `42`, JSON `exit_code=42` и `termination_reason=exit`. CLI `125` означает `internal_error`, а не успешный `cmd.exe`.
+1. `windows-smoke.ps1`: служба, `strict` `cmd.exe /c exit 42`, профили, GUI/клиентская группа, security events, интеграционные тесты и доступные A1–A20. Код `42` ожидается: скрипт отключает PowerShell native-exit preference при захвате и проверяет CLI `42`, JSON `exit_code=42` и `termination_reason=exit`. CLI `125` означает `internal_error`, а не успешный `cmd.exe`. A12 проверяет отказ `5` при открытии защищённого `HKLM\SAM\SAM`, не просто доступность верхнего ключа `HKLM\SAM`; код payload `99` означает неожиданное поведение.
 2. `windows-isolation.ps1`: AppContainer-токен, состояние между запусками и одновременно, IPv4/IPv6 TCP/UDP, bind/listen, WFP-объекты и их удаление, один аварийный останов службы.
 3. `run-attack-demos.ps1`: отдельные безопасные атакующие EXE (кроме условного `dynamic`).
 4. `windows-stability.ps1`: 500 запусков, 200 аварий службы, 0 процессов sandbox-учётки/каталогов/маркеров/WFP-объектов, рост RSS/handles не более 5% от прогретого базового состояния.
@@ -30,6 +30,8 @@ cmake --build build --config Release
 | `windows-stability.json` | Количество запусков/аварий, PID, RSS, handles и процент роста |
 | `smoke.log`, `isolation.log`, `attack-demos.log`, `stability.log` | Полный вывод этапов |
 | `sandbox.log` | Копия служебного журнала, если он доступен |
+
+Вывод этапов сохраняется в логах, но не смешивается с булевым статусом `Invoke-Stage`: любая ошибка этапа делает всю приёмку неуспешной, даже если перед ней уже был вывод. В GitHub Actions отдельные ошибки изоляции также публикуются как аннотации.
 
 GitHub Actions `windows-vs` запускает тот же скрипт в disposable Windows Server 2022 VM и загружает `artifacts/**` даже при ошибке. Это не заменяет ручную матрицу Windows 10/11/Server или проверку GUI-окна; `-RequireClientSmoke` проверяет GUI-клиентские операции и авторизацию, но не визуальный рендеринг. Рантаймы Node/Python/.NET отдельно не заявляются как проверенные.
 

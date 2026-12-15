@@ -171,11 +171,11 @@ try {
                 & $cli --json run --profile debug --timeout-ms 60000 --exe $target --arg hold --arg 45000 --run-id $id
             }
             $ready = Join-Path (Join-Path (Join-Path $root 'runs') $id) 'work\ready'
-            $pid = 0
+            $payloadPid = 0
             for ($attempt = 0; $attempt -lt 100; $attempt++) {
                 if (Test-Path $ready) {
                     $text = Get-Content $ready -Raw -ErrorAction SilentlyContinue
-                    if ($text -and [int]::TryParse($text.Trim(), [ref]$pid) -and $pid -gt 0) { break }
+                    if ($text -and [int]::TryParse($text.Trim(), [ref]$payloadPid) -and $payloadPid -gt 0) { break }
                 }
                 if ($job.State -eq 'Failed' -or $job.State -eq 'Completed') {
                     $details = Receive-Job $job -ErrorAction SilentlyContinue
@@ -183,9 +183,9 @@ try {
                 }
                 Start-Sleep -Milliseconds 200
             }
-            if ($pid -le 0) { throw "Crash $i did not observe a running payload: $id" }
-            $owned = @(Get-IdentityProcesses | Where-Object { $_.Id -eq $pid })
-            if ($owned.Count -ne 1) { throw "Crash ${i}: payload PID $pid was not observed under $identity" }
+            if ($payloadPid -le 0) { throw "Crash $i did not observe a running payload: $id" }
+            $owned = @(Get-IdentityProcesses | Where-Object { $_.Id -eq $payloadPid })
+            if ($owned.Count -ne 1) { throw "Crash ${i}: payload PID $payloadPid was not observed under $identity" }
             $packageFile = Join-Path (Join-Path (Join-Path $root 'runs') $id) 'work\package-path.txt'
             $packagePath = (Get-Content $packageFile -Raw -Encoding UTF8).Trim()
             $packageRoot = Get-PackageRoot $packagePath $id
@@ -195,7 +195,7 @@ try {
             $running = Get-Process SandboxService -ErrorAction Stop
             Stop-Process -Id $running.Id -Force
             Restart-Service
-            Wait-Cleanup $id $pid $packagePath
+            Wait-Cleanup $id $payloadPid $packagePath
             Stop-Job $job -ErrorAction SilentlyContinue
             Remove-Job $job -Force -ErrorAction SilentlyContinue
             $job = $null

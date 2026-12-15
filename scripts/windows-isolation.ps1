@@ -67,6 +67,10 @@ function Invoke-Case {
         $case.status = 'failed'
         $case.error = $_.Exception.Message
         Write-Host "FAIL $Name`: $($_.Exception.Message)"
+        if ($env:GITHUB_ACTIONS) {
+            $message = "$Name`: $($_.Exception.Message)" -replace '%', '%25' -replace '\r', '%0D' -replace '\n', '%0A'
+            Write-Host "::error::Windows isolation $message"
+        }
     }
     $case.elapsed_ms = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
     $report.cases.Add([pscustomobject]$case)
@@ -397,5 +401,8 @@ try {
     }
     Write-Report
 }
-if ($script:failures -ne 0) { throw "Windows isolation acceptance failed ($script:failures case(s)); see $ReportPath" }
+if ($script:failures -ne 0) {
+    $details = @($report.cases | Where-Object { $_.status -eq 'failed' } | ForEach-Object { "$($_.name): $($_.error)" }) -join ' | '
+    throw "Windows isolation acceptance failed ($script:failures case(s)); see $ReportPath. $details"
+}
 Write-Host "Windows isolation acceptance passed; report: $ReportPath"
