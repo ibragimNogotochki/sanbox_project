@@ -3,6 +3,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -13,10 +14,56 @@
 #endif
 #include <windows.h>
 #include <objbase.h>
+#include <sddl.h>
 #include <shlobj.h>
+#include <userenv.h>
 #include <cstdio>
 #include <fcntl.h>
 #include <io.h>
+
+namespace {
+std::string current_package_folder() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        throw std::runtime_error("OpenProcessToken: " + std::to_string(GetLastError()));
+    struct TokenGuard {
+        HANDLE handle;
+        ~TokenGuard() { CloseHandle(handle); }
+    } token_guard{token};
+    DWORD size = 0;
+    GetTokenInformation(token, TokenAppContainerSid, nullptr, 0, &size);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || !size)
+        throw std::runtime_error("TokenAppContainerSid size: " + std::to_string(GetLastError()));
+    std::vector<unsigned char> data(size);
+    if (!GetTokenInformation(token, TokenAppContainerSid, data.data(), size, &size))
+        throw std::runtime_error("TokenAppContainerSid: " + std::to_string(GetLastError()));
+    auto sid = reinterpret_cast<TOKEN_APPCONTAINER_INFORMATION *>(data.data())->TokenAppContainer;
+    if (!sid)
+        throw std::runtime_error("payload token has no AppContainer SID");
+    LPWSTR text = nullptr;
+    if (!ConvertSidToStringSidW(sid, &text))
+        throw std::runtime_error("ConvertSidToStringSid: " + std::to_string(GetLastError()));
+    struct SidGuard {
+        LPWSTR value;
+        ~SidGuard() { if (value) LocalFree(value); }
+    } sid_guard{text};
+    PWSTR folder = nullptr;
+    auto hr = GetAppContainerFolderPath(text, &folder);
+    struct FolderGuard {
+        PWSTR value;
+        ~FolderGuard() { if (value) CoTaskMemFree(value); }
+    } folder_guard{folder};
+    if (FAILED(hr) || !folder || !*folder)
+        throw std::runtime_error("GetAppContainerFolderPath: " + std::to_string(static_cast<unsigned>(hr)));
+    auto length = WideCharToMultiByte(CP_UTF8, 0, folder, -1, nullptr, 0, nullptr, nullptr);
+    if (!length)
+        throw std::runtime_error("package folder UTF-8 size: " + std::to_string(GetLastError()));
+    std::string path(static_cast<std::size_t>(length - 1), '\0');
+    if (!WideCharToMultiByte(CP_UTF8, 0, folder, -1, path.data(), length, nullptr, nullptr))
+        throw std::runtime_error("package folder UTF-8: " + std::to_string(GetLastError()));
+    return path;
+}
+} // namespace
 #endif
 
 int main(int argc, char **argv) {
@@ -90,22 +137,19 @@ int main(int argc, char **argv) {
     }
     if (mode == "hold") {
 #ifdef _WIN32
-        PWSTR folder = nullptr;
-        auto hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &folder);
-        if (FAILED(hr) || !folder)
-            return 99;
-        auto size = WideCharToMultiByte(CP_UTF8, 0, folder, -1, nullptr, 0, nullptr, nullptr);
-        std::string package(size > 0 ? static_cast<std::size_t>(size - 1) : 0, '\0');
-        if (!size || !WideCharToMultiByte(CP_UTF8, 0, folder, -1, package.data(), size, nullptr, nullptr)) {
-            CoTaskMemFree(folder);
+        try {
+            // GetAppContainerFolderPath is the documented equivalent of the shell known-folder
+            // API and still works when LOCALAPPDATA is redirected to the disposable run profile.
+            auto package = current_package_folder();
+            std::ofstream package_file("package-path.txt", std::ios::binary | std::ios::trunc);
+            package_file << package;
+            package_file.close();
+            if (!package_file)
+                throw std::runtime_error("cannot write package-path.txt");
+        } catch (const std::exception &e) {
+            std::cerr << "payload package folder failed: " << e.what() << '\n';
             return 99;
         }
-        CoTaskMemFree(folder);
-        std::ofstream package_file("package-path.txt", std::ios::binary | std::ios::trunc);
-        package_file << package;
-        package_file.close();
-        if (!package_file)
-            return 99;
 #endif
         std::ofstream ready("ready");
 #ifdef _WIN32

@@ -63,6 +63,10 @@ function Invoke-Stage {
         $entry.status = 'failed'
         $entry.error = $_.Exception.Message
         Write-Host "FAIL $Name`: $($_.Exception.Message)"
+        if ($env:GITHUB_ACTIONS) {
+            $message = "$Name`: $($_.Exception.Message)" -replace '%', '%25' -replace '\r', '%0D' -replace '\n', '%0A'
+            Write-Host "::error::Windows acceptance $message"
+        }
     }
     $entry.finished_utc = [DateTime]::UtcNow.ToString('o')
     $report.stages.Add([pscustomobject]$entry)

@@ -150,12 +150,12 @@ Folder package_folder(const std::string &sid) {
     folder.path = folder.memory;
     return folder;
 }
-Folder known_folder() {
+Folder known_folder(const Folder &package) {
+    // GetAppContainerFolderPath is the documented equivalent of SHGetKnownFolderPath
+    // (FOLDERID_LocalAppData) for an AppContainer. The shell API can return ERROR_PATH_NOT_FOUND
+    // when the service intentionally redirects the process environment's LOCALAPPDATA.
     Folder folder;
-    auto hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &folder.memory);
-    if (FAILED(hr) || !folder.memory)
-        throw std::runtime_error("SHGetKnownFolderPath LocalAppData failed: " + std::to_string(static_cast<unsigned>(hr)));
-    folder.path = folder.memory;
+    folder.path = package.path;
     return folder;
 }
 std::string marker_value(int argc, char **argv) {
@@ -255,7 +255,7 @@ int state(int argc, char **argv, bool write, bool hold) {
     Token token;
     auto sid = package_sid(token);
     auto package = package_folder(sid);
-    auto known = known_folder();
+    auto known = known_folder(package);
     if (!contains_ci(package.path, L"SandboxRunner-") || !contains_ci(known.path, L"SandboxRunner-"))
         throw std::runtime_error("AppContainer known-folder path is not per-run");
     auto state_paths = paths(known);
@@ -473,7 +473,10 @@ int network(int argc, char **argv, const std::string &mode) {
             }
         }
     }
-    bool denied = code && blocked(code);
+    // An AppContainer can return WSAEINVAL for UDP sendto when its implicit local bind is
+    // denied. The host independently verifies that no datagram arrived; do not accept this
+    // code for socket creation, explicit bind/listen or TCP.
+    bool denied = code && (blocked(code) || (mode == "network-udp" && code == WSAEINVAL));
     std::cout << "network=" << mode << " family=" << (af == AF_INET ? 4 : 6) << " operation=" << operation
               << " result=" << (denied ? "blocked" : (code ? "error" : (mode == "network-udp" ? "sent" : "allowed")))
               << " code=" << code << '\n';

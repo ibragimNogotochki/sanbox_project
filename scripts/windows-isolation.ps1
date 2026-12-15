@@ -226,6 +226,14 @@ function Test-Udp {
         if ($listener.Available -eq 0) { throw "IPv$Family UDP host loopback self-test failed" }
         $remote = [Net.IPEndPoint]::new((Get-Address $Family), 0)
         $listener.Receive([ref]$remote) | Out-Null
+        $native = Invoke-Native -Executable $probe -Arguments @('network-udp', [string]$Family, [string]$port)
+        if ($native.ExitCode -ne 0 -or (Get-Field $native.Output 'result') -ne 'sent' -or (Get-Field $native.Output 'code') -ne '0') {
+            throw "IPv$Family UDP native host loopback self-test failed: $($native.Output)"
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(3)
+        while ($listener.Available -eq 0 -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
+        if ($listener.Available -eq 0) { throw "IPv$Family UDP native host loopback datagram did not reach listener" }
+        $listener.Receive([ref]$remote) | Out-Null
         $result = Get-Run 'network-udp' @([string]$Family, [string]$port)
         $stdout = $result.stdout.data
         $status = Get-Field $stdout 'result'

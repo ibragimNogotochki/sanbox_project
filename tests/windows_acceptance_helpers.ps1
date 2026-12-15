@@ -37,7 +37,9 @@ $noisyMock = Join-Path $ArtifactsDir 'noisy.ps1'
 $failedMock = Join-Path $ArtifactsDir 'failed.ps1'
 $boundPath = Join-Path $ArtifactsDir 'bound.json'
 $oldBound = $env:SANDBOX_ACCEPTANCE_TEST_BOUND
+$oldGithubActions = $env:GITHUB_ACTIONS
 $env:SANDBOX_ACCEPTANCE_TEST_BOUND = $boundPath
+Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
 $mockContent = @'
 [CmdletBinding(PositionalBinding=$false)]
 param(
@@ -126,5 +128,7 @@ try {
 } finally {
     if ($null -eq $oldBound) { Remove-Item Env:SANDBOX_ACCEPTANCE_TEST_BOUND -ErrorAction SilentlyContinue }
     else { $env:SANDBOX_ACCEPTANCE_TEST_BOUND = $oldBound }
+    if ($null -eq $oldGithubActions) { Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue }
+    else { $env:GITHUB_ACTIONS = $oldGithubActions }
     Remove-Item -LiteralPath $ArtifactsDir -Recurse -Force -ErrorAction SilentlyContinue
 }
