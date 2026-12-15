@@ -102,6 +102,8 @@ std::string token_summary(HANDLE token, const std::string &identity, const std::
     auto restricted = token_information(token, TokenRestrictedSids);
     auto level = token_information(token, TokenIntegrityLevel);
     auto privileges = token_information(token, TokenPrivileges);
+    auto session = token_information(token, TokenSessionId);
+    auto type = token_information(token, TokenType);
     std::string result;
     if (!user.empty()) {
         auto info = reinterpret_cast<TOKEN_USER *>(user.data());
@@ -109,6 +111,10 @@ std::string token_summary(HANDLE token, const std::string &identity, const std::
     }
     if (!level.empty())
         result += "; il=" + sid_string(reinterpret_cast<TOKEN_MANDATORY_LABEL *>(level.data())->Label.Sid);
+    if (session.size() >= sizeof(DWORD))
+        result += "; session=" + std::to_string(*reinterpret_cast<DWORD *>(session.data()));
+    if (type.size() >= sizeof(TOKEN_TYPE))
+        result += "; type=" + std::to_string(*reinterpret_cast<TOKEN_TYPE *>(type.data()));
     auto describe = [](const std::vector<unsigned char> &data, const std::string &sid) {
         if (data.empty())
             return std::string("n/a");
@@ -278,15 +284,20 @@ std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &applic
         STARTUPINFOEXW si = base;
         AttributeList attrs;
         std::wstring desktop = L"Winsta0\\default";
-        if (mode == 3 || mode == 4) {
-            attrs.init(mode == 3 ? 2 : 1);
+        if (mode == 3 || mode == 4 || mode == 6 || mode == 7 || mode == 8) {
+            attrs.init(mode == 4 ? 1 : (mode == 8 ? 3 : 2));
             if (!attrs.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, const_cast<HANDLE *>(handles.data()), sizeof(handles)))
                 return std::string(name) + "=attribute(" + std::to_string(GetLastError()) + ")";
-            if (mode == 3 && !attrs.update(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)))
+            if (mode != 4 && !attrs.update(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)))
                 return std::string(name) + "=capability(" + std::to_string(GetLastError()) + ")";
+            if (mode == 8) {
+                DWORD64 policy = 0;
+                if (!attrs.update(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &policy, sizeof(policy)))
+                    return std::string(name) + "=mitigation(" + std::to_string(GetLastError()) + ")";
+            }
             si.lpAttributeList = attrs.list;
         }
-        if (mode == 5)
+        if (mode == 5 || mode == 6)
             si.StartupInfo.lpDesktop = desktop.data();
         auto line = command;
         PROCESS_INFORMATION pi{};
@@ -308,7 +319,10 @@ std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &applic
            probe("base", logon, work.c_str(), env, 2) + "; " +
            probe("minimal", token, work.c_str(), env, 3) + "; " +
            probe("no_package", token, work.c_str(), env, 4) + "; " +
-           probe("desktop", token, work.c_str(), env, 5) + "]";
+           probe("desktop", token, work.c_str(), env, 5) + "; " +
+           probe("minimal_desktop", token, work.c_str(), env, 6) + "; " +
+           probe("base_minimal", logon, work.c_str(), env, 7) + "; " +
+           probe("zero_mitigation", token, work.c_str(), env, 8) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
     DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |
