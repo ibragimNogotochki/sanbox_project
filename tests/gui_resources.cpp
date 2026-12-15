@@ -6,6 +6,8 @@
 #endif
 #include <windows.h>
 
+#include "../src/gui/dialogs.h"
+
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -85,9 +87,15 @@ int main(int argc, char **argv) {
                           manifest.find("Microsoft.Windows.Common-Controls") != std::string_view::npos &&
                           manifest.find("asInvoker") != std::string_view::npos &&
                           manifest.find("PerMonitorV2") != std::string_view::npos;
+    const bool dialogs = FindResourceW(module, MAKEINTRESOURCEW(IDD_ADVANCED), RT_DIALOG) != nullptr &&
+                         FindResourceW(module, MAKEINTRESOURCEW(IDD_SERVICE), RT_DIALOG) != nullptr;
     FreeLibrary(module);
     if (!expected) {
         std::cerr << "application manifest is missing expected identity or settings\n";
+        return 1;
+    }
+    if (!dialogs) {
+        std::cerr << "advanced limits or service dialog resource is missing\n";
         return 1;
     }
     return 0;

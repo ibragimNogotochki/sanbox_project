@@ -106,6 +106,10 @@ bool set_text(HWND window, int id, const std::wstring &value) {
     return SendMessageTimeoutW(control, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(value.c_str()), SMTO_ABORTIFHUNG, 2000,
                                &result) != 0;
 }
+bool click(HWND owner, int id) {
+    auto button = GetDlgItem(owner, id);
+    return button && PostMessageW(owner, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(button));
+}
 
 BOOL CALLBACK find_gui(HWND window, LPARAM parameter) {
     auto &found = *reinterpret_cast<std::pair<DWORD, HWND> *>(parameter);
@@ -116,6 +120,21 @@ BOOL CALLBACK find_gui(HWND window, LPARAM parameter) {
     wchar_t name[64]{};
     if (GetClassNameW(window, name, 64) && std::wstring(name) == L"SandboxRunner.Gui") {
         found.second = window;
+        return FALSE;
+    }
+    return TRUE;
+}
+struct DialogSearch {
+    DWORD pid;
+    int control;
+    HWND window = nullptr;
+};
+BOOL CALLBACK find_dialog(HWND window, LPARAM parameter) {
+    auto &found = *reinterpret_cast<DialogSearch *>(parameter);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (pid == found.pid && GetDlgItem(window, found.control)) {
+        found.window = window;
         return FALSE;
     }
     return TRUE;
@@ -158,6 +177,11 @@ class GuiProcess {
             window = found.second;
         return window;
     }
+    HWND dialog(int control) const {
+        DialogSearch found{pid, control, nullptr};
+        EnumWindows(find_dialog, reinterpret_cast<LPARAM>(&found));
+        return found.window;
+    }
     bool alive() const {
         return WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
     }
@@ -193,8 +217,33 @@ void gui_run() {
             "GUI did not become online: " + control_text(window, IdServiceStatus) + " / " +
                 control_text(window, IdWarnings));
     require(control_text(window, IdExe) == "cmd.exe", "GUI did not retain the default command");
+    require(control_text(window, IdPipe) == default_pipe_name(), "GUI did not show the default pipe");
+    require(IsWindowEnabled(GetDlgItem(window, IdProfiles)) && IsWindowEnabled(GetDlgItem(window, IdOperationJson)) &&
+                IsWindowEnabled(GetDlgItem(window, IdOperationExport)),
+            "GUI did not expose profile and operation JSON controls");
     require(SendMessageW(GetDlgItem(window, IdProfile), CB_GETCURSEL, 0, 0) == 0, "GUI did not select strict");
-    require(set_text(window, IdArgs, L"/c exit 42"), "GUI could not set arguments");
+    require(click(window, IdAdvanced), "GUI could not open advanced limits");
+    HWND advanced = nullptr;
+    require(wait_for(process, [&] { advanced = process.dialog(IDC_ADV_RATE); return advanced != nullptr; }, 5000),
+            "GUI advanced limits dialog did not open");
+    require(set_text(advanced, IDC_ADV_RATE, L"2500") && click(advanced, IDOK), "GUI could not apply exact CPU limit");
+    require(wait_for(process, [&] { return !IsWindow(advanced); }, 5000), "GUI advanced dialog did not close");
+    require(click(window, IdSettings), "GUI could not open service settings");
+    HWND settings = nullptr;
+    require(wait_for(process, [&] { settings = process.dialog(IDC_SVC_SETUP); return settings != nullptr; }, 5000),
+            "GUI service dialog did not open");
+    require(GetDlgItem(settings, IDC_SVC_INSTALL) && GetDlgItem(settings, IDC_SVC_START) &&
+                GetDlgItem(settings, IDC_SVC_STOP) && GetDlgItem(settings, IDC_SVC_UNINSTALL) &&
+                GetDlgItem(settings, IDC_SVC_CONSOLE) && GetDlgItem(settings, IDC_SVC_IDENTITY),
+            "GUI service dialog did not expose SCM commands and identity");
+    require(click(settings, IDCANCEL), "GUI could not close service settings");
+    require(wait_for(process, [&] { return !IsWindow(settings); }, 5000), "GUI service dialog did not close");
+    auto explicit_id = new_run_id();
+    std::wstring wide_id(explicit_id.begin(), explicit_id.end());
+    require(set_text(window, IdRunIdInput, wide_id), "GUI could not set explicit UUID");
+    auto literal = GetDlgItem(window, IdArgsLiteral);
+    require(literal && SendMessageW(literal, BM_CLICK, 0, 0) == 0, "GUI could not switch to literal arguments");
+    require(set_text(window, IdArgs, L"/c\r\nexit\r\n42"), "GUI could not set literal arguments");
     auto button = GetDlgItem(window, IdRun);
     require(button && PostMessageW(window, WM_COMMAND, MAKEWPARAM(IdRun, BN_CLICKED), reinterpret_cast<LPARAM>(button)),
             win32("GUI run button"));
@@ -206,12 +255,25 @@ void gui_run() {
             "GUI did not show exit 42: " + control_text(window, IdResultStatus) + " / " +
                 control_text(window, IdWarnings));
     auto id = control_text(window, IdRunId);
-    require(id.rfind("ID: ", 0) == 0 && is_valid_run_id(id.substr(4)), "GUI did not show a valid run UUID: " + id);
-    auto result = create_pipe_runner()->inspect(id.substr(4));
+    require(id == "ID: " + explicit_id, "GUI did not retain explicit UUID: " + id);
+    auto result = create_pipe_runner()->inspect(explicit_id);
     require(result.reason == Reason::Exit && result.exit_code == 42 && result.error.empty(),
             "GUI run UUID did not correspond to exit 42: " + result.error);
-    require(create_pipe_runner()->clean(id.substr(4)), "GUI run history could not be cleaned");
-    std::cout << "GUI window: online, strict cmd.exe exit 42 and inspect passed\n";
+    require(set_text(window, IdHistoryId, wide_id) && IsWindowEnabled(GetDlgItem(window, IdInspect)) &&
+                IsWindowEnabled(GetDlgItem(window, IdCancelById)) && IsWindowEnabled(GetDlgItem(window, IdClean)),
+            "GUI manual UUID did not enable history actions");
+    require(set_text(window, IdResultStatus, L"waiting-inspect") && click(window, IdInspect),
+            "GUI could not inspect a manual UUID");
+    require(wait_for(process, [&] {
+                auto status = control_text(window, IdResultStatus);
+                return status.find(reason_label(Reason::Exit)) != std::string::npos && status.find("42") != std::string::npos;
+            }, 15000), "GUI manual inspect did not show exit 42");
+    require(set_text(window, IdWarnings, L"waiting-cancel") && click(window, IdCancelById),
+            "GUI could not request cancellation by manual UUID");
+    require(wait_for(process, [&] { return control_text(window, IdWarnings).find("Запуск уже завершён") != std::string::npos; }, 15000),
+            "GUI did not report cancellation of a completed manual UUID");
+    require(create_pipe_runner()->clean(explicit_id), "GUI run history could not be cleaned");
+    std::cout << "GUI window: controls, explicit UUID, literal arguments, strict exit 42, inspect and cancel passed\n";
 }
 
 void pipe_run() {

@@ -7,7 +7,7 @@
 | Windows 10 1809+ / 22H2 x64 | Цель; runtime-проверка в VM требуется |
 | Windows 11 23H2+ x64 | Цель; runtime-проверка в VM требуется |
 | Windows Server 2019+ x64 | Цель; runtime-проверка в VM требуется |
-| Linux x64 | Только development backend; нет изоляции |
+| Linux x64 | Только development backend и тесты модели GUI; нет изоляции и нативного окна GUI |
 | Windows x86/ARM64 payload | Не поддерживается (бэклог) |
 
 ## Политики
@@ -20,7 +20,7 @@
 | Prohibit dynamic code | да | нет | нет | strict ломает JIT/CLR/Node/Python при необходимости JIT |
 | Microsoft-only binaries | да по умолчанию | нет | нет | strict может отклонить сам unsigned EXE |
 | Child process policy | да | нет | нет | Job active limit=1 во всех профилях |
-| Win32k system call disable | опция | опция | опция | по умолчанию false; GUI вне области |
+| Win32k system call disable | опция | опция | опция | по умолчанию false; GUI-payload вне области, контроллер не запускается в песочнице |
 | Job commit/CPU/wall/output | да | да | да | лимиты профиля, CLI может только уменьшать |
 
 ## Рантаймы
@@ -37,5 +37,5 @@
 ## Известные ограничения
 
 - Сеть не блокируется автоматически; используйте внешний firewall/VM.
-- Нет AppContainer/LPAC/Hyper-V, GUI, GPU, x86/ARM64.
-- Windows runtime/VM acceptance не выполнялась в Linux-среде разработки; cross-compilation проверяет сборку, не поведение Win32.
+- Нет AppContainer/LPAC/Hyper-V, GUI-payload, GPU, x86/ARM64 payload; нативный GUI-контроллер доступен только на Windows.
+- Полная Windows runtime/VM acceptance не выполнялась в Linux-среде разработки; cross-compilation проверяет сборку, не поведение Win32. Hosted Windows CI отдельно выполняет базовый smoke; это не проверка всей матрицы или совместимости рантаймов.

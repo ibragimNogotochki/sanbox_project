@@ -1,5 +1,7 @@
 #pragma once
 
+#include "dialogs.h"
+
 namespace sandbox::gui {
 
 enum ControlId : int {
@@ -54,7 +56,27 @@ enum ControlId : int {
     IdRefresh,
     IdInspect,
     IdClean,
-    IdStatusbar
+    IdStatusbar,
+    IdPipeLabel,
+    IdPipe,
+    IdSettings,
+    IdHelp,
+    IdProfiles,
+    IdOperationJson,
+    IdRunIdInputLabel,
+    IdRunIdInput,
+    IdNewId,
+    IdAdvanced,
+    IdStdinFile,
+    IdStdinBrowse,
+    IdStdinClear,
+    IdHistoryIdLabel,
+    IdHistoryId,
+    IdCancelById,
+    IdCleanAll,
+    IdHistoryJson,
+    IdOperationExport,
+    IdArgsLiteral
 };
 
 } // namespace sandbox::gui

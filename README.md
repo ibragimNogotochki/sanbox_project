@@ -89,13 +89,13 @@ net localgroup SandboxRunnerClients DOMAIN\user /add
 
 ## Графический интерфейс
 
-После установки службы запустите `build\Release\sandboxgui.exe` (или `build\sandboxgui.exe` для Ninja). GUI подключается к той же службе, что и CLI, и предоставляет выбор EXE/профиля, лимиты, stdin, запуск/отмену, stdout/stderr, метрики, историю и экспорт JSON. Он не требует администратора, если пользователь входит в `SandboxRunnerClients`.
+После установки службы запустите `build\Release\sandboxgui.exe` (или `build\sandboxgui.exe` для Ninja). GUI подключается к той же службе, что и CLI, и предоставляет все Windows-команды: ping/profiles, запуск и отмену по UUID, inspect/history, clean по UUID и stale, а также setup/install/start/stop/uninstall/console через UAC. Доступны выбор named pipe и проверка конфигурации, точные лимиты в байтах/сотых процента, явный UUID, бинарный stdin из файла, отдельные аргументы без разбора кавычек и JSON операций/истории. Обычная работа не требует администратора, если пользователь входит в `SandboxRunnerClients`.
 
 ```powershell
 .\build\Release\sandboxgui.exe
 ```
 
-GUI — только контроллер; payload по-прежнему должен быть консольным. Для headless-сборки используйте `-DSANDBOX_BUILD_GUI=OFF`. Подробности: [docs/gui.md](docs/gui.md), [ручной чеклист](docs/gui-checklist.md).
+GUI — только контроллер; payload по-прежнему должен быть консольным. `--local` доступен только CLI на Linux и не является изоляцией. Для headless-сборки используйте `-DSANDBOX_BUILD_GUI=OFF`. Подробности и таблица соответствия CLI: [docs/gui.md](docs/gui.md), [ручной чеклист](docs/gui-checklist.md).
 
 ## Запуск CLI
 
@@ -178,6 +178,7 @@ CMake: `find_package(SandboxRunner CONFIG REQUIRED)` и `target_link_libraries(a
 - [Совместимость](docs/compatibility.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Графический интерфейс](docs/gui.md), [GUI-чеклист](docs/gui-checklist.md)
+- [Пояснительная записка (DOCX)](docs/poyasnitelnaya-zapiska.docx)
 - [Матрица атак A1–A20](tests/attacks/expectations.json)
 - [Отдельные атакующие программы и запуск в VM](docs/threat-model.md#attack-demos)
 - [Windows smoke/VM-скрипт](scripts/windows-smoke.ps1), [Hyper-V checkpoint](scripts/hyperv-snapshot.ps1), [опциональный firewall](scripts/configure-firewall.ps1), [нагрузка/краши](scripts/windows-stability.ps1)
@@ -198,4 +199,4 @@ CMake: `find_package(SandboxRunner CONFIG REQUIRED)` и `target_link_libraries(a
 
 `--setup`/`--install`/`--start` можно заменить командами `sandboxctl setup|install|start`. Для удаления службы: `SandboxService.exe --stop`, затем `SandboxService.exe --uninstall`. Учётка и DPAPI-секрет не удаляются автоматически; удаляйте их вручную только если уверены, что они принадлежат этой установке.
 
-Известные ограничения: сеть не блокируется автоматически; `HKCU`/профиль пользователя не выгружаются/не очищаются отдельно после каждого запуска (переменные профиля направлены в защищённый каталог); A9 требует отдельного подписанного host; Windows VM-приёмка, 500 запусков, 200 аварий, RSS/handles и совместимость рантаймов не проверены в Linux-среде разработки. Linux backend не является песочницей.
+Известные ограничения: сеть не блокируется автоматически; `HKCU`/профиль пользователя не выгружаются/не очищаются отдельно после каждого запуска (переменные профиля направлены в защищённый каталог); A9 требует отдельного подписанного host. Полная Windows VM-приёмка A1–A20, 500 запусков, 200 аварий, RSS/handles и совместимость рантаймов не проверены в Linux-среде разработки; hosted Windows CI отдельно выполняет базовый smoke. Linux backend не является песочницей.

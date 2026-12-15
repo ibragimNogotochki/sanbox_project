@@ -4,7 +4,7 @@
 
 - `sandbox.dll`: публичный `ISandboxRunner`, `RunRequest`, `RunResult`, профили, JSON/CRC, контроллер очереди и истории.
 - `sandboxctl.exe`: клиент; по умолчанию Windows named pipe, Linux — явно не изолирующий локальный backend.
-- `sandboxgui.exe`: нативный Windows GUI-контроллер; использует тот же named pipe/`ISandboxRunner`, выполняет запросы в фоновых потоках и не запускает payload напрямую. Модель формы/форматирования тестируется на Linux без открытия окна.
+- `sandboxgui.exe`: нативный Windows GUI-контроллер; использует тот же named pipe/`ISandboxRunner`, выполняет запросы в фоновых потоках и не запускает payload напрямую. Поддерживает все Windows-команды CLI, выбранный pipe, точные лимиты, UUID, бинарный stdin и JSON операций; административные команды запускают соседний `SandboxService.exe` через UAC. Модель формы/форматирования тестируется на Linux без открытия окна.
 - `SandboxService.exe`: SCM-служба LocalSystem; установка/удаление/старт/стоп, `--setup`, `--console` для диагностики.
 - `src/platform/windows_*`: токен/identity, DACL/SACL, Job Object, process attributes, pipes, watchdog, метрики, ETW-наблюдение security-событий.
 - `src/platform/posix.cpp`: development backend для Linux (`fork/exec/poll`, `setrlimit`, process group); не используется на Windows и не является границей доверия.
@@ -51,7 +51,7 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 ## Ограничения реализации
 
 - Сеть не блокируется автоматически. Скрипт firewall опционален; в результате есть предупреждение.
-- Нет AppContainer/LPAC/Hyper-V, GUI, GPU, x86/ARM64 payload.
+- Нет AppContainer/LPAC/Hyper-V, GUI-payload, GPU, x86/ARM64 payload; GUI-контроллер существует только на Windows.
 - История не персистентна; лог ротируется на 1 МиБ + `.1`. Security/service-события также отправляются в Windows Event Log (Application/SandboxRunner). ETW best-effort: отсутствие события не доказывает отсутствие попытки; не все API/отказы доступны, а обычные проверки рантайма могут давать `access_denied`.
 - `HKCU`/профиль пользователя не выгружаются и не очищаются явно после каждого запуска; `USERPROFILE`/APPDATA указывают в защищённый каталог.
-- Windows runtime/VM-приёмка не выполнялась в Linux-среде разработки; CI собирает Windows, но security-тесты запускаются только в VM.
+- Windows runtime/VM-приёмка не выполнялась в Linux-среде разработки; hosted Windows CI отдельно собирает и запускает базовый smoke в одноразовой VM, но полная матрица/нагрузка и ручная GUI-приёмка остаются отдельными этапами.

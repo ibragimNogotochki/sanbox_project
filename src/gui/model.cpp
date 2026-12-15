@@ -1,5 +1,6 @@
 #include "model.hpp"
 #include "../internal.hpp"
+#include "../json.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -35,6 +36,9 @@ std::uint64_t number(const std::string &value, const std::string &name, std::uin
     if (result < minimum || result > maximum)
         throw Error(name + ": допустимый диапазон " + std::to_string(minimum) + "–" + std::to_string(maximum));
     return result;
+}
+std::uint64_t exact(const std::string &value, const std::string &name, std::uint64_t maximum) {
+    return number(value, name, 0, maximum);
 }
 std::string scaled(std::uint64_t value, const char *unit, std::uint64_t divisor) {
     std::ostringstream out;
@@ -83,6 +87,61 @@ void append_hex(std::string &out, unsigned char value) {
 }
 } // namespace
 
+std::vector<std::string> parse_arguments(const std::string &text, bool literal) {
+    if (!literal)
+        return split_command(text);
+    std::vector<std::string> arguments;
+    if (text.empty())
+        return arguments;
+    if (text == "\n" || text == "\r\n") {
+        arguments.emplace_back();
+        return arguments;
+    }
+    std::size_t begin = 0;
+    for (;;) {
+        auto end = text.find('\n', begin);
+        auto argument = text.substr(begin, end == std::string::npos ? end : end - begin);
+        if (end != std::string::npos && !argument.empty() && argument.back() == '\r')
+            argument.pop_back();
+        if (end == std::string::npos && begin == text.size())
+            return arguments;
+        arguments.push_back(std::move(argument));
+        if (end == std::string::npos)
+            return arguments;
+        begin = end + 1;
+    }
+}
+
+std::string format_arguments(const std::vector<std::string> &arguments, bool literal) {
+    std::string text;
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+        const auto &argument = arguments[i];
+        if (i)
+            text += literal ? '\n' : ' ';
+        if (literal && (argument.find('\n') != std::string::npos || argument.find('\r') != std::string::npos))
+            throw Error("Аргумент содержит перенос строки; оставьте обычный режим с кавычками");
+        text += literal ? argument : quote_argument(argument);
+    }
+    if (literal && !arguments.empty() && arguments.back().empty())
+        text.push_back('\n');
+    return text;
+}
+
+std::string validate_advanced_limits(const std::string &rate, const std::string &process, const std::string &job,
+                                     const std::string &output) {
+    try {
+        (void)exact(rate, "CPU (сотые процента)", 10000);
+        auto process_bytes = exact(process, "Память процесса (байты)", 4ULL * 1024 * 1024 * 1024);
+        auto job_bytes = exact(job, "Память Job (байты)", 4ULL * 1024 * 1024 * 1024);
+        (void)exact(output, "Вывод (байты)", max_output_bytes);
+        if (process_bytes && job_bytes && job_bytes < process_bytes)
+            throw Error("Память Job не может быть меньше памяти процесса");
+        return {};
+    } catch (const std::exception &e) {
+        return e.what();
+    }
+}
+
 FormResult build_request(const Form &form) {
     FormResult result;
     try {
@@ -105,25 +164,37 @@ FormResult build_request(const Form &form) {
             throw Error("Укажите файл с расширением .exe");
         if (form.profile != "strict" && form.profile != "jit-friendly" && form.profile != "debug")
             throw Error("Выберите профиль strict, jit-friendly или debug");
-        auto arguments = split_command(form.arguments);
+        auto arguments = parse_arguments(form.arguments, form.literal_arguments);
         if (arguments.size() > 128)
             throw Error("Слишком много аргументов (максимум 128)");
-        if (form.stdin_data.size() > 1024U * 1024U)
+        if (trim(form.stdin_file).empty() && form.stdin_data.size() > 1024U * 1024U)
             throw Error("stdin не должен превышать 1 МиБ");
         RunRequest request;
         request.command = command;
         request.arguments = std::move(arguments);
         request.profile = form.profile;
-        request.timeout_ms = number(form.timeout_ms, "Таймаут", 1, max_timeout_ms);
-        request.cpu_ms = number(form.cpu_ms, "CPU-время", 1, max_timeout_ms);
-        request.process_memory = number(form.process_memory_mb, "Память процесса", 1, 4096) * 1024U * 1024U;
-        request.job_memory = number(form.job_memory_mb, "Память Job", 1, 4096) * 1024U * 1024U;
-        request.cpu_rate = static_cast<std::uint32_t>(number(form.cpu_percent, "CPU %", 1, 100) * 100);
-        request.max_output_bytes = number(form.output_kib, "Вывод", 1, 4096) * 1024U;
-        request.stdin_data = form.stdin_data;
+        request.timeout_ms = number(form.timeout_ms, "Таймаут", 0, max_timeout_ms);
+        request.cpu_ms = number(form.cpu_ms, "CPU-время", 0, max_timeout_ms);
+        request.process_memory = trim(form.process_memory_bytes).empty()
+                                    ? number(form.process_memory_mb, "Память процесса", 0, 4096) * 1024U * 1024U
+                                    : exact(form.process_memory_bytes, "Память процесса (байты)", 4ULL * 1024 * 1024 * 1024);
+        request.job_memory = trim(form.job_memory_bytes).empty()
+                                 ? number(form.job_memory_mb, "Память Job", 0, 4096) * 1024U * 1024U
+                                 : exact(form.job_memory_bytes, "Память Job (байты)", 4ULL * 1024 * 1024 * 1024);
+        request.cpu_rate = trim(form.cpu_rate).empty()
+                               ? static_cast<std::uint32_t>(number(form.cpu_percent, "CPU %", 0, 100) * 100)
+                               : static_cast<std::uint32_t>(exact(form.cpu_rate, "CPU (сотые процента)", 10000));
+        request.max_output_bytes = trim(form.output_bytes).empty()
+                                       ? number(form.output_kib, "Вывод", 0, 4096) * 1024U
+                                       : exact(form.output_bytes, "Вывод (байты)", max_output_bytes);
+        request.stdin_data = trim(form.stdin_file).empty() ? form.stdin_data : detail::read_file(trim(form.stdin_file));
+        if (request.stdin_data.size() > 1024U * 1024U)
+            throw Error("stdin не должен превышать 1 МиБ");
         if (request.process_memory && request.job_memory && request.job_memory < request.process_memory)
             throw Error("Память Job не может быть меньше памяти процесса");
-        request.run_id = new_run_id();
+        auto id = validate_run_id(form.run_id);
+        request.run_id = id.empty() ? new_run_id() : id;
+        detail::validate_request(request);
         result.request = std::move(request);
         result.ok = true;
     } catch (const std::exception &e) {
@@ -132,17 +203,161 @@ FormResult build_request(const Form &form) {
     return result;
 }
 
+std::string validate_run_id(const std::string &value) {
+    auto id = trim(value);
+    if (id.empty())
+        return {};
+    if (!is_valid_run_id(id))
+        throw Error("UUID должен быть валидным UUID v4 в нижнем регистре");
+    return id;
+}
+
+std::string normalize_pipe(const std::string &value) {
+    auto pipe = trim(value);
+    if (pipe.empty())
+        return default_pipe_name();
+    if (pipe.find('\0') != std::string::npos || pipe.find('\n') != std::string::npos || pipe.find('\r') != std::string::npos)
+        throw Error("Некорректное имя named pipe (максимум 256 байт)");
+    if (pipe.size() >= 2 && pipe[0] == '\\' && pipe[1] == '\\') {
+        if (pipe.size() > 256)
+            throw Error("Некорректное имя named pipe (максимум 256 байт)");
+        return pipe;
+    }
+    auto full = "\\\\.\\pipe\\" + pipe;
+    if (full.size() > 256)
+        throw Error("Некорректное имя named pipe (максимум 256 байт)");
+    return full;
+}
+
+std::string validate_identity(const std::string &value) {
+    auto identity = trim(value);
+    if (identity.empty())
+        return {};
+    if (identity.size() > 20)
+        throw Error("Имя учётной записи: 1–20 букв, цифр или _");
+    for (char c : identity)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'))
+            throw Error("Имя учётной записи: 1–20 букв, цифр или _");
+    return identity;
+}
+
+std::string service_action_name(ServiceAction action) {
+    switch (action) {
+    case ServiceAction::Setup: return "setup";
+    case ServiceAction::Install: return "install";
+    case ServiceAction::Start: return "start";
+    case ServiceAction::Stop: return "stop";
+    case ServiceAction::Uninstall: return "uninstall";
+    case ServiceAction::Console: return "console";
+    }
+    return {};
+}
+
+std::vector<std::string> service_arguments(ServiceAction action, const std::string &identity, const std::string &config) {
+    std::vector<std::string> args;
+    switch (action) {
+    case ServiceAction::Setup: {
+        args.push_back("--setup");
+        auto name = validate_identity(identity);
+        if (!name.empty()) {
+            args.push_back("--identity");
+            args.push_back(std::move(name));
+        }
+        break;
+    }
+    case ServiceAction::Install:
+        args.push_back("--install");
+        break;
+    case ServiceAction::Start:
+        args.push_back("--start");
+        break;
+    case ServiceAction::Stop:
+        args.push_back("--stop");
+        break;
+    case ServiceAction::Uninstall:
+        args.push_back("--uninstall");
+        break;
+    case ServiceAction::Console:
+        args.push_back("--console");
+        if (!trim(config).empty()) {
+            args.push_back("--config");
+            args.push_back(trim(config));
+        }
+        break;
+    }
+    return args;
+}
+
+std::string config_summary(const std::string &path) {
+    auto file = trim(path);
+    if (file.empty())
+        throw Error("Выберите файл конфигурации JSON");
+    return detail::config_to_json(detail::config_from_json(detail::read_file(file)));
+}
+
+std::string operation_json(const std::string &operation, bool ok, const std::string &error) {
+    using detail::Json;
+    if (!error.empty()) {
+        if (operation == "setup" || operation == "install" || operation == "start" || operation == "stop" ||
+            operation == "uninstall" || operation == "console")
+            return Json::map({{"ok", Json::boolean_value(false)}, {"operation", Json::string(operation)},
+                              {"error", Json::string(error)}}).dump();
+        return Json::map({{"ok", Json::boolean_value(false)}, {"error", Json::string(error)}}).dump();
+    }
+    if (operation == "ping")
+        return Json::map({{"pong", Json::boolean_value(ok)}, {"isolation", Json::boolean_value(is_windows())}}).dump();
+    if (operation == "cancel")
+        return Json::map({{"cancelled", Json::boolean_value(ok)}}).dump();
+    if (operation == "clean")
+        return Json::map({{"cleaned", Json::boolean_value(ok)}}).dump();
+    return Json::map({{"ok", Json::boolean_value(ok)}, {"operation", Json::string(operation)}}).dump();
+}
+
+std::string profiles_json_response(const std::vector<std::string> &profiles) {
+    using detail::Json;
+    std::vector<Json> names;
+    for (const auto &profile : profiles)
+        names.push_back(Json::string(profile));
+    return Json::map({{"profiles", Json::list(std::move(names))}}).dump();
+}
+
+std::string history_json(const std::vector<RunResult> &history) {
+    using detail::Json;
+    std::vector<Json> items;
+    for (auto item : history) {
+        item.stdout_stream.data.clear();
+        item.stderr_stream.data.clear();
+        items.push_back(detail::parse_json(to_json(item)));
+    }
+    return Json::list(std::move(items)).dump();
+}
+
+std::string help_text() {
+    return "GUI использует ту же службу и протокол, что и sandboxctl.exe.\n\n"
+           "Справка = --help/-h/help; Проверить службу = ping; Профили = profiles; Запустить = run; "
+           "Отменить = cancel активного UUID.\n"
+           "История = inspect без UUID; Открыть результат = inspect UUID; Удалить запись = clean UUID; "
+           "Очистить stale = clean без UUID. UUID можно ввести вручную.\n\n"
+           "Точные лимиты = --cpu-rate, --memory-bytes, --job-memory-bytes, --max-output-bytes. "
+           "UUID запуска = --run-id; --stdin FILE/- = файл (включая бинарный) или текст. "
+           "Режим «По одному» = повторяемый --arg: каждый перенос строки отделяет аргумент, пробелы сохраняются. "
+           "Пустое поле — ноль аргументов; один перенос строки — один пустой аргумент; два в конце после непустого — "
+           "пустой последний аргумент. Обычный режим = Windows-кавычки; пустой аргумент — \"\". "
+           "Копировать/экспортировать JSON = --json.\n\n"
+           "Служба…: setup/install/start/stop/uninstall; --identity для setup, --console --config для диагностики. "
+           "Канал = --pipe; поле конфигурации = проверка --config, не меняет уже запущенную службу. "
+           "--local доступен только CLI на Linux и не является изоляцией. GUI работает только в Windows. "
+           "JSON операции копирует или экспортирует последний явный ответ (ping, profiles, history, cancel, clean, "
+           "service, run/inspect или ошибку); автоматическое обновление его не заменяет.";
+}
+
 std::string profile_hint(const std::string &profile) {
     if (profile == "strict")
-        return "Максимальная политика: JIT и дочерние процессы запрещены; Microsoft-подписанные образы по умолчанию. "
-               "Для "
-               "cmd.exe и системных утилит.";
+        return "JIT и дочерние процессы запрещены; Microsoft-подпись по умолчанию. Для cmd.exe.";
     if (profile == "jit-friendly")
-        return "Для собственных EXE и JIT-рантаймов. Дочерние процессы всё ещё ограничены Job Object (активный лимит "
-               "1).";
+        return "Для своих EXE и JIT. Дочерние процессы: Job Object, активный лимит 1.";
     if (profile == "debug")
-        return "Повышенные лимиты для отладки. Low IL и Job Object остаются включены; не используйте для недоверенного "
-               "кода.";
+        return "Повышенные лимиты. Low IL и Job Object включены; не для недоверенного кода.";
     return "Выберите профиль запуска.";
 }
 

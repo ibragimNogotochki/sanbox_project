@@ -56,8 +56,9 @@ target_include_directories(sandbox_gui_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(sandbox_gui_model PUBLIC sandbox)
 if(WIN32 AND SANDBOX_BUILD_GUI)
   enable_language(RC)
+  find_package(Threads REQUIRED)
   add_executable(sandboxgui WIN32 src/gui/main.cpp src/gui/sandboxgui.rc)
-  target_link_libraries(sandboxgui PRIVATE sandbox_gui_model comctl32 comdlg32 shell32 user32 gdi32)
+  target_link_libraries(sandboxgui PRIVATE sandbox_gui_model Threads::Threads comctl32 comdlg32 shell32 user32 gdi32 ole32)
   target_compile_definitions(sandboxgui PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
 endif()
 
