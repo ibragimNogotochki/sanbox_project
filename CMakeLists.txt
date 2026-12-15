@@ -33,7 +33,7 @@ target_include_directories(sandbox PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOUR
 target_compile_definitions(sandbox PRIVATE SANDBOX_BUILDING_DLL)
 target_compile_definitions(sandbox INTERFACE SANDBOX_SHARED)
 if(WIN32)
-  target_link_libraries(sandbox PRIVATE advapi32 userenv netapi32 crypt32 bcrypt tdh fwpuclnt ole32)
+  target_link_libraries(sandbox PRIVATE advapi32 userenv netapi32 crypt32 bcrypt tdh fwpuclnt ole32 shell32)
   target_compile_definitions(sandbox PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
 else()
   find_package(Threads REQUIRED)

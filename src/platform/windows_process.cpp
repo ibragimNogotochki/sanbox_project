@@ -276,11 +276,21 @@ std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::st
            "; token=[" + token_summary(token, identity, group, package) + "]";
 }
 std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &application, const std::wstring &command,
-                           const std::wstring &environment, const std::wstring &work, const STARTUPINFOEXW &base,
-                           SECURITY_CAPABILITIES &capabilities, const std::array<HANDLE, 3> &handles) {
+                           const std::wstring &environment, const std::wstring &payload_environment,
+                           const std::wstring &work, const STARTUPINFOEXW &base, SECURITY_CAPABILITIES &capabilities,
+                           const std::array<HANDLE, 3> &handles) {
     auto probe = [&](const char *name, HANDLE selected, const wchar_t *directory, void *env, int mode) {
         if (!selected)
             return std::string(name) + "=none";
+        struct Revert {
+            bool active = false;
+            ~Revert() { if (active) RevertToSelf(); }
+        } revert;
+        if (mode == 9 || mode == 10) {
+            if (!ImpersonateLoggedOnUser(mode == 9 ? logon : token))
+                return std::string(name) + "=impersonation(" + std::to_string(GetLastError()) + ")";
+            revert.active = true;
+        }
         STARTUPINFOEXW si = base;
         AttributeList attrs;
         std::wstring desktop = L"Winsta0\\default";
@@ -322,7 +332,10 @@ std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &applic
            probe("desktop", token, work.c_str(), env, 5) + "; " +
            probe("minimal_desktop", token, work.c_str(), env, 6) + "; " +
            probe("base_minimal", logon, work.c_str(), env, 7) + "; " +
-           probe("zero_mitigation", token, work.c_str(), env, 8) + "]";
+           probe("zero_mitigation", token, work.c_str(), env, 8) + "; " +
+           probe("custom_local", token, work.c_str(), const_cast<wchar_t *>(payload_environment.data()), 3) + "; " +
+           probe("impersonate", token, work.c_str(), env, 9) + "; " +
+           probe("impersonate_restricted", token, work.c_str(), env, 10) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
     DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |
@@ -605,9 +618,11 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     auto group = execution_group_sid(context.config.identity);
     auto executable = copy_payload(context.command, context.run_root / L"work", identity, state.package_sid(), group);
     auto command = windows_command_line(executable, context.arguments);
-    auto environment = environment_block(context, context.config.require_identity && !context.config.allow_system_token
-                                                      ? context.config.identity
-                                                      : "SYSTEM");
+    auto environment_identity = context.config.require_identity && !context.config.allow_system_token
+                                     ? context.config.identity : "SYSTEM";
+    auto payload_environment = environment_block(context, environment_identity);
+    auto local_appdata = identity_local_appdata(state.logon());
+    auto environment = environment_block(context, environment_identity, local_appdata);
     Handle job(CreateJobObjectW(nullptr, nullptr));
     if (!job.get())
         win_check(false, "CreateJobObject");
@@ -732,11 +747,11 @@ void launch_native(const LaunchContext &context, RunResult &result) {
         std::string probes;
         if (last == ERROR_FILE_NOT_FOUND && std::filesystem::path(application).filename() == L"cmd.exe") {
             command = windows_command_line(executable, context.arguments);
-            probes = launch_probes(token.get(), state.logon(), application, command, environment, work, si, capabilities,
-                                   handles);
+            probes = launch_probes(token.get(), state.logon(), application, command, environment, payload_environment,
+                                   work, si, capabilities, handles);
         }
         throw Error(launch_failure(last, token.get(), state.logon(), identity, group, state.package_sid(), executable, work) +
-                    probes);
+                    "; local_appdata=" + utf8_from_wide(local_appdata) + probes);
     }
     if (!process.get())
         throw Error(launch_failure(last ? last : ERROR_NOT_SUPPORTED, token.get(), state.logon(), identity, group,

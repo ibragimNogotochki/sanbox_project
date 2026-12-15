@@ -12,6 +12,9 @@
 #include <utility>
 
 #include <lm.h>
+#include <objbase.h>
+#include <shlobj.h>
+#include <userenv.h>
 
 namespace sandbox::detail {
 namespace {
@@ -445,7 +448,40 @@ std::wstring windows_command_line(const std::string &executable, const std::vect
         throw Error("Windows command line exceeds 32767 characters");
     return line;
 }
-std::wstring environment_block(const LaunchContext &context, const std::string &identity) {
+std::wstring identity_local_appdata(HANDLE logon) {
+    if (!logon)
+        throw Error("AppContainer launch requires the sandbox identity logon token");
+    if (!ImpersonateLoggedOnUser(logon))
+        win_check(false, "ImpersonateLoggedOnUser AppContainer environment");
+    struct Revert {
+        ~Revert() { RevertToSelf(); }
+    } revert;
+    PWSTR known = nullptr;
+    auto hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, logon, &known);
+    if (SUCCEEDED(hr) && known && *known) {
+        struct Memory {
+            PWSTR value;
+            ~Memory() { if (value) CoTaskMemFree(value); }
+        } memory{known};
+        return known;
+    }
+    if (known)
+        CoTaskMemFree(known);
+    DWORD size = 0;
+    GetUserProfileDirectoryW(logon, nullptr, &size);
+    if (!size)
+        win_check(false, "GetUserProfileDirectory AppContainer environment");
+    std::wstring profile(size, L'\0');
+    if (!GetUserProfileDirectoryW(logon, profile.data(), &size))
+        win_check(false, "GetUserProfileDirectory AppContainer environment");
+    if (size && profile[size - 1] == L'\0')
+        profile.resize(size - 1);
+    if (profile.empty())
+        throw Error("sandbox identity profile path is empty");
+    return (std::filesystem::path(profile) / L"AppData" / L"Local").wstring();
+}
+std::wstring environment_block(const LaunchContext &context, const std::string &identity,
+                               const std::wstring &launch_local_appdata) {
     wchar_t system[32768];
     auto length = GetWindowsDirectoryW(system, 32768);
     if (!length || length >= 32768)
@@ -464,7 +500,7 @@ std::wstring environment_block(const LaunchContext &context, const std::string &
                                              {L"HOME", work},
                                              {L"USERPROFILE", profile},
                                              {L"APPDATA", profile},
-                                             {L"LOCALAPPDATA", profile},
+                                             {L"LOCALAPPDATA", launch_local_appdata.empty() ? profile : launch_local_appdata},
                                              {L"USERNAME", wide_from_utf8(identity)},
                                              {L"SANDBOX_RUN_ID", wide_from_utf8(context.run_id)},
                                              {L"SANDBOX_PROFILE", wide_from_utf8(context.profile.name)}};

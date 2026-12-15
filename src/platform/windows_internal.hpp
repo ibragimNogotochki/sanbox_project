@@ -102,7 +102,9 @@ std::wstring security_descriptor(const std::string &sid, bool pipe, bool directo
                                   const std::string &package = "");
 std::wstring security_descriptor_admin();
 void grant_run_traversal(const std::filesystem::path &path, const std::string &identity);
-std::wstring environment_block(const LaunchContext &context, const std::string &identity);
+std::wstring identity_local_appdata(HANDLE logon);
+std::wstring environment_block(const LaunchContext &context, const std::string &identity,
+                               const std::wstring &launch_local_appdata = {});
 std::wstring windows_command_line(const std::string &executable, const std::vector<std::string> &args);
 std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid,
                           const std::string &package = "", const std::string &group = "");
