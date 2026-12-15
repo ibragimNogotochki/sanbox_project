@@ -208,13 +208,15 @@ std::string token_path_access(HANDLE token, const std::wstring &path, DWORD acce
     return "denied(" + std::to_string(GetLastError()) + ")";
 }
 std::string package_folder(HANDLE logon, const std::string &package) {
-    if (!logon)
-        return "none";
-    if (!ImpersonateLoggedOnUser(logon))
-        return "impersonation(" + std::to_string(GetLastError()) + ")";
     struct Revert {
-        ~Revert() { RevertToSelf(); }
+        bool active = false;
+        ~Revert() { if (active) RevertToSelf(); }
     } revert;
+    if (logon) {
+        if (!ImpersonateLoggedOnUser(logon))
+            return "impersonation(" + std::to_string(GetLastError()) + ")";
+        revert.active = true;
+    }
     auto sid = wide_from_utf8(package);
     PWSTR raw = nullptr;
     auto hr = GetAppContainerFolderPath(sid.c_str(), &raw);
@@ -273,7 +275,7 @@ std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::st
            principal_mask(work, identity) + "; group_mask=" + principal_mask(work, group) + "; package_mask=" +
            principal_mask(work, package) + "; all_mask=" + principal_mask(work, "S-1-15-2-1") + "; label=" +
            object_label(work) + "]" + parent_status + "; package_ancestors=" + package_ancestors +
-           "; package_folder=" + package_folder(logon, package) +
+           "; package_folder=" + package_folder(logon, package) + "; caller_package_folder=" + package_folder(nullptr, package) +
            "; token=[" + token_summary(token, identity, group, package) + "]";
 }
 void restore_payload_environment(HANDLE process, const std::wstring &environment) {
@@ -356,10 +358,63 @@ void restore_payload_environment(HANDLE process, const std::wstring &environment
     if (std::memcmp(current.data(), environment.data(), bytes) != 0)
         throw Error("AppContainer environment readback mismatch");
 }
+std::string system_package_probes(HANDLE token, HANDLE logon, const std::wstring &name, const std::string &package,
+                                  const std::wstring &application, const std::wstring &command, const std::wstring &work,
+                                  const std::wstring &environment, SECURITY_CAPABILITIES &capabilities,
+                                  const std::array<HANDLE, 3> &handles) {
+    PSID created = nullptr;
+    auto hr = CreateAppContainerProfile(name.c_str(), L"SandboxRunner diagnostic", L"Temporary caller-context probe",
+                                        nullptr, 0, &created);
+    if (created)
+        FreeSid(created);
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS))
+        return "system_profile=hr(" + std::to_string(static_cast<unsigned>(hr)) + ")";
+    struct Cleanup {
+        const std::wstring &name;
+        bool owned;
+        ~Cleanup() { if (owned) DeleteAppContainerProfile(name.c_str()); }
+    } cleanup{name, SUCCEEDED(hr)};
+    auto probe = [&](HANDLE selected, bool own) {
+        AttributeList attrs;
+        attrs.init(2);
+        if (!attrs.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, const_cast<HANDLE *>(handles.data()), sizeof(handles)))
+            return std::string("attribute(") + std::to_string(GetLastError()) + ")";
+        if (!attrs.update(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities)))
+            return std::string("capability(") + std::to_string(GetLastError()) + ")";
+        STARTUPINFOEXW si{};
+        si.StartupInfo.cb = sizeof(si);
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = handles[0];
+        si.StartupInfo.hStdOutput = handles[1];
+        si.StartupInfo.hStdError = handles[2];
+        si.lpAttributeList = attrs.list;
+        auto line = command;
+        PROCESS_INFORMATION pi{};
+        auto env = const_cast<wchar_t *>(environment.data());
+        BOOL ok = own ? CreateProcessW(application.c_str(), line.data(), nullptr, nullptr, TRUE,
+                                       EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS |
+                                           CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
+                                       env, work.c_str(), &si.StartupInfo, &pi)
+                      : CreateProcessAsUserW(selected, application.c_str(), line.data(), nullptr, nullptr, TRUE,
+                                             EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS |
+                                                 CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
+                                             env, work.c_str(), &si.StartupInfo, &pi);
+        if (!ok)
+            return std::to_string(GetLastError());
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return std::string("ok");
+    };
+    return "system_profile=" + std::to_string(static_cast<unsigned>(hr)) + "; system_folder=" + package_folder(nullptr, package) +
+           "; system_restricted=" + probe(token, false) + "; system_base=" + probe(logon, false) +
+           "; system_process=" + probe(nullptr, true);
+}
 std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &application, const std::wstring &command,
                            const std::wstring &environment, const std::wstring &payload_environment,
                            const std::wstring &work, const STARTUPINFOEXW &base, SECURITY_CAPABILITIES &capabilities,
-                           const std::array<HANDLE, 3> &handles) {
+                           const std::array<HANDLE, 3> &handles, const std::wstring &package_name, const std::string &package) {
     auto probe = [&](const char *name, HANDLE selected, const wchar_t *directory, void *env, int mode) {
         if (!selected)
             return std::string(name) + "=none";
@@ -416,7 +471,9 @@ std::string launch_probes(HANDLE token, HANDLE logon, const std::wstring &applic
            probe("zero_mitigation", token, work.c_str(), env, 8) + "; " +
            probe("custom_local", token, work.c_str(), const_cast<wchar_t *>(payload_environment.data()), 3) + "; " +
            probe("impersonate", token, work.c_str(), env, 9) + "; " +
-           probe("impersonate_restricted", token, work.c_str(), env, 10) + "]";
+           probe("impersonate_restricted", token, work.c_str(), env, 10) + "; " +
+           system_package_probes(token, logon, package_name, package, application, command, work, environment,
+                                 capabilities, handles) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
     DWORD64 flags = PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE |
@@ -829,7 +886,8 @@ void launch_native(const LaunchContext &context, RunResult &result) {
         if (last == ERROR_FILE_NOT_FOUND && std::filesystem::path(application).filename() == L"cmd.exe") {
             command = windows_command_line(executable, context.arguments);
             probes = launch_probes(token.get(), state.logon(), application, command, environment, payload_environment,
-                                   work, si, capabilities, handles);
+                                   work, si, capabilities, handles, L"SandboxRunner-" + wide_from_utf8(context.run_id),
+                                   state.package_sid());
         }
         throw Error(launch_failure(last, token.get(), state.logon(), identity, group, state.package_sid(), executable, work) +
                     "; local_appdata=" + utf8_from_wide(local_appdata) + probes);
