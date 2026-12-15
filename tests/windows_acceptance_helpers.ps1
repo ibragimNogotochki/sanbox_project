@@ -59,6 +59,17 @@ param(
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $env:SANDBOX_ACCEPTANCE_TEST_BOUND -Encoding UTF8
 '@
 Set-Content -LiteralPath $mock -Value $mockContent -Encoding UTF8
+$noisyContent = @'
+Write-Host 'stage host output'
+Write-Output 'stage success output'
+'@
+$failedContent = @'
+Write-Host 'failing stage host output'
+Write-Output 'failing stage success output'
+throw 'intentional stage failure'
+'@
+Set-Content -LiteralPath $noisyMock -Value $noisyContent -Encoding UTF8
+Set-Content -LiteralPath $failedMock -Value $failedContent -Encoding UTF8
 
 try {
     $options = @{
