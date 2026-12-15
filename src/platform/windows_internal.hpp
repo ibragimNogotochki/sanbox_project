@@ -107,7 +107,8 @@ std::wstring windows_command_line(const std::string &executable, const std::vect
 std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid,
                           const std::string &package = "", const std::string &group = "");
 Handle identity_logon(const std::string &name);
-Handle restricted_token(const RunnerConfig &config, HANDLE logon, const std::string &package);
+Handle restricted_token(const RunnerConfig &config, HANDLE logon, const std::string &package,
+                        std::string &warning);
 bool is_system();
 void verify_low_integrity(HANDLE token);
 std::string run_package_sid(const std::string &run_id);

@@ -509,7 +509,10 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     RunState state(context.config, context.run_id, result);
     NetworkPolicy network(context.run_id, state.package_sid(), result);
     context.log("NETWORK run=" + context.run_id + " filters=8 package=" + state.package_sid());
-    auto token = restricted_token(context.config, state.logon(), state.package_sid());
+    std::string restriction_warning;
+    auto token = restricted_token(context.config, state.logon(), state.package_sid(), restriction_warning);
+    if (!restriction_warning.empty())
+        warn(result, restriction_warning);
     enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
     enable_privilege(SE_INCREASE_QUOTA_NAME);
     auto identity = account_sid(context.config.identity);
