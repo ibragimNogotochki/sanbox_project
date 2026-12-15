@@ -160,7 +160,8 @@ std::wstring security_descriptor(const std::string &sid, bool pipe, bool directo
         base += L"S:(ML;;NW;;;LW)";
     return base;
 }
-void grant_run_traversal(const std::filesystem::path &path, const std::string &identity) {
+void grant_traversal(const std::filesystem::path &path,
+                      std::vector<std::pair<std::vector<unsigned char>, DWORD>> &principals) {
     auto wide = path.wstring();
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -171,13 +172,6 @@ void grant_run_traversal(const std::filesystem::path &path, const std::string &i
     LocalMemory memory(descriptor);
     if (!dacl) // A null DACL already allows traversal; never replace it with a restrictive DACL.
         return;
-    std::vector<std::pair<std::vector<unsigned char>, DWORD>> principals;
-    principals.reserve(3);
-    // The base user and its dedicated local group must both be usable by restricted-token access checks.
-    // Grant standard RX (including directory listing), but no write access; package ACLs still isolate runs.
-    principals.emplace_back(sid_bytes(account_sid(identity)), 0x1200a9);
-    principals.emplace_back(sid_bytes(execution_group_sid(identity)), 0x1200a9);
-    principals.emplace_back(sid_bytes("S-1-15-2-1"), 0x1000a0); // ALL APPLICATION PACKAGES: traverse only.
     std::vector<EXPLICIT_ACCESSW> entries;
     for (auto &principal : principals) {
         bool present = false;
@@ -222,6 +216,30 @@ void grant_run_traversal(const std::filesystem::path &path, const std::string &i
     code = SetNamedSecurityInfoW(wide.data(), SE_FILE_OBJECT, flags, nullptr, nullptr, updated, nullptr);
     if (code != ERROR_SUCCESS)
         throw Error(process_error("SetNamedSecurityInfo run parent", code));
+}
+void grant_run_traversal(const std::filesystem::path &path, const std::string &identity) {
+    std::vector<std::pair<std::vector<unsigned char>, DWORD>> principals;
+    principals.reserve(3);
+    // The base user and its dedicated local group must both be usable by restricted-token access checks.
+    // Grant standard RX (including directory listing), but no write access; package ACLs still isolate runs.
+    principals.emplace_back(sid_bytes(account_sid(identity)), 0x1200a9);
+    principals.emplace_back(sid_bytes(execution_group_sid(identity)), 0x1200a9);
+    principals.emplace_back(sid_bytes("S-1-15-2-1"), 0x1000a0); // ALL APPLICATION PACKAGES: traverse only.
+    grant_traversal(path, principals);
+}
+void grant_package_ancestors(std::filesystem::path path) {
+    auto root = path.root_name().wstring();
+    if (root.size() != 2 || root[1] != L':' || !path.is_absolute())
+        return; // Do not modify UNC or non-local roots.
+    std::vector<std::pair<std::vector<unsigned char>, DWORD>> principals;
+    principals.emplace_back(sid_bytes("S-1-15-2-1"), 0x1000a0);
+    while (!path.empty()) {
+        grant_traversal(path, principals);
+        auto parent = path.parent_path();
+        if (parent == path || parent.empty())
+            break;
+        path = parent;
+    }
 }
 void secure_named_object(const std::wstring &path, const std::wstring &sddl, bool file) {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -303,6 +321,7 @@ void prepare_run_directory(const std::filesystem::path &root, const std::string 
     auto package = run_package_sid(path_string(root.filename()));
     std::wstring identity_traversal;
     try {
+        grant_package_ancestors(root.parent_path());
         if (separate_identity) {
             grant_run_traversal(path_from_utf8(service_data_root()), identity);
             grant_run_traversal(root.parent_path(), identity);
@@ -371,8 +390,10 @@ std::string copy_payload(const std::string &executable, const std::filesystem::p
     if (!length || length >= 32768)
         throw Error("GetWindowsDirectory failed");
     std::wstring system_root(directory);
-    if (under(source.wstring(), system_root))
+    if (under(source.wstring(), system_root)) {
+        grant_package_ancestors(source.parent_path());
         return executable;
+    }
     std::wstring image_descriptor = L"D:P(A;;FA;;;SY)(A;;FA;;;BA)";
     if (!sid.empty())
         image_descriptor += L"(A;;0x1200a9;;;" + wide_from_utf8(sid) + L")";

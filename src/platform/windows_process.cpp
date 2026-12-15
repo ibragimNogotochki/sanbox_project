@@ -229,12 +229,17 @@ std::string launch_failure(DWORD code, HANDLE token, HANDLE logon, const std::st
                          "; labels=" + object_label(runs.wstring()) + "/" + object_label(root.wstring());
     }
     auto logon_status = logon ? token_path_access(logon, work, FILE_TRAVERSE | FILE_READ_ATTRIBUTES, true) : "none";
+    auto volume = std::filesystem::path(work).root_path();
+    auto package_ancestors = principal_mask(volume.wstring(), "S-1-15-2-1") + "/" +
+                             principal_mask((volume / L"ProgramData").wstring(), "S-1-15-2-1") + "/" +
+                             principal_mask((volume / L"Windows").wstring(), "S-1-15-2-1") + "/" +
+                             principal_mask((volume / L"Windows" / L"System32").wstring(), "S-1-15-2-1");
     return process_error("CreateProcessAsUser", code) + "; image=" + executable + " [" +
            token_path_access(token, image, FILE_READ_DATA | FILE_EXECUTE, false) + "]; work=" + utf8_from_wide(work) +
            " [traverse=" + traverse + "; list=" + list + "; attributes=" + attributes + "; logon=" + logon_status + "; identity_mask=" +
            principal_mask(work, identity) + "; group_mask=" + principal_mask(work, group) + "; package_mask=" +
            principal_mask(work, package) + "; all_mask=" + principal_mask(work, "S-1-15-2-1") + "; label=" +
-           object_label(work) + "]" + parent_status +
+           object_label(work) + "]" + parent_status + "; package_ancestors=" + package_ancestors +
            "; token=[" + token_summary(token, identity, group, package) + "]";
 }
 DWORD64 mitigations(const Profile &profile, bool win32k) {
