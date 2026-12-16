@@ -60,6 +60,34 @@ function Get-Usage {
     $process = Get-Process SandboxService -ErrorAction Stop
     [ordered]@{ pid = $process.Id; rss = $process.WorkingSet64; private_bytes = $process.PrivateMemorySize64; handles = $process.HandleCount; threads = $process.Threads.Count; virtual_bytes = $process.VirtualMemorySize64 }
 }
+function Write-MemoryDiagnostics {
+    if (-not $memoryDiagnostics -or $script:memoryReported) { return }
+    $script:memoryReported = $true
+    try {
+        $log = Join-Path $root 'sandbox.log'
+        $lines = @()
+        if (Test-Path $log) { $lines = @(Select-String -LiteralPath $log -Pattern 'MEMORY n=') }
+        if ($lines.Count) {
+            $directory = Split-Path -Parent $ReportPath
+            if ($directory -and -not (Test-Path $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
+            $lines | ForEach-Object { $_.Line } | Set-Content -LiteralPath (Join-Path $directory 'windows-memory.log') -Encoding UTF8
+            foreach ($line in $lines) { Write-Host $line.Line }
+            if ($env:GITHUB_ACTIONS) {
+                foreach ($line in $lines) {
+                    if ($line.Line -match 'MEMORY n=(5|6|105|205|305|405|505) phase=(start|state|network|token|copy|trace|process-done|end)' -and
+                        ($Matches[1] -eq '6' -or $Matches[2] -eq 'end')) {
+                        $message = $line.Line -replace '%', '%25' -replace '\r', '%0D' -replace '\n', '%0A'
+                        Write-Host "::notice::$message"
+                    }
+                }
+            }
+        }
+        if ($env:GITHUB_ACTIONS) {
+            $markerPresent = Test-Path $memoryMarker
+            Write-Host "::notice::stability memory diagnostics: marker=$markerPresent samples=$($lines.Count)"
+        }
+    } catch { Write-Warning "Memory diagnostics could not be collected: $($_.Exception.Message)" }
+}
 function Get-IdentityProcesses {
     @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object {
         $_.UserName -and (($_.UserName -split '\\')[-1] -ieq $identity)
@@ -140,6 +168,7 @@ $target = Join-Path $payloadRoot 'sandbox_payload.exe'
 $report = [ordered]@{ started_utc = [DateTime]::UtcNow.ToString('o'); requested_runs = $Runs; requested_crashes = $Crashes; completed_runs = 0; completed_crashes = 0; crash_service = [bool]$CrashService; restart_service = [bool]$RestartService; samples = @(); status = 'running' }
 $memoryDiagnostics = $env:SANDBOX_MEMORY_DIAGNOSTICS -eq '1'
 $memoryMarker = Join-Path $root 'memory-diagnostics.enabled'
+$script:memoryReported = $false
 $job = $null
 try {
     if ($memoryDiagnostics) {
@@ -180,10 +209,15 @@ try {
         handles_percent = [math]::Round((($report.after_runs.handles - $report.baseline.handles) / [double]$report.baseline.handles) * 100, 2)
     }
     Write-Host ($report.growth | ConvertTo-Json -Compress)
+    if ($env:GITHUB_ACTIONS) {
+        Write-Host "::notice::stability memory: baseline pid=$($report.baseline.pid) rss=$($report.baseline.rss) private=$($report.baseline.private_bytes) handles=$($report.baseline.handles); after pid=$($report.after_runs.pid) rss=$($report.after_runs.rss) private=$($report.after_runs.private_bytes) handles=$($report.after_runs.handles); growth rss=$($report.growth.rss_percent)% handles=$($report.growth.handles_percent)%"
+    }
+    Write-MemoryDiagnostics
     if ($report.growth.rss_percent -gt 5 -or $report.growth.handles_percent -gt 5) {
         $samples = ($report.samples | ForEach-Object { "$($_.runs):$($_.rss)/$($_.private_bytes)" }) -join ','
         throw "RSS/handle growth exceeded 5%: baseline pid=$($report.baseline.pid) rss=$($report.baseline.rss) private=$($report.baseline.private_bytes) handles=$($report.baseline.handles) threads=$($report.baseline.threads); after pid=$($report.after_runs.pid) rss=$($report.after_runs.rss) private=$($report.after_runs.private_bytes) handles=$($report.after_runs.handles) threads=$($report.after_runs.threads); growth rss=$($report.growth.rss_percent)% handles=$($report.growth.handles_percent)%; rss/private samples=$samples."
     }
+    if ($memoryDiagnostics) { Remove-Item -LiteralPath $memoryMarker -Force -ErrorAction SilentlyContinue }
     if ($CrashService) {
         for ($i = 0; $i -lt $Crashes; $i++) {
             $id = [guid]::NewGuid().ToString()
@@ -239,20 +273,7 @@ try {
 } finally {
     if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue }
     if ($memoryDiagnostics) {
-        $log = Join-Path $root 'sandbox.log'
-        if (Test-Path $log) {
-            $lines = @(Select-String -LiteralPath $log -Pattern 'MEMORY n=' | Select-Object -Last 100)
-            foreach ($line in $lines) { Write-Host $line.Line }
-            if ($env:GITHUB_ACTIONS) {
-                foreach ($line in $lines) {
-                    if ($line.Line -match 'MEMORY n=(5|6|105|205|305|405|505) phase=(start|state|network|token|copy|trace|process-done|end)' -and
-                        ($Matches[1] -eq '6' -or $Matches[2] -eq 'end')) {
-                        $message = $line.Line -replace '%', '%25' -replace '\r', '%0D' -replace '\n', '%0A'
-                        Write-Host "::notice::$message"
-                    }
-                }
-            }
-        }
+        Write-MemoryDiagnostics
         Remove-Item -LiteralPath $memoryMarker -Force -ErrorAction SilentlyContinue
     }
     Write-Report

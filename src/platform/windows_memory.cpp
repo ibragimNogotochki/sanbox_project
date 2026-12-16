@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 #include <heapapi.h>
@@ -14,14 +15,13 @@
 
 namespace sandbox::detail {
 namespace {
-std::atomic<std::uint64_t> sequence{0};
+std::mutex sequence_mutex;
+std::uint64_t sequence = 0;
+std::atomic<bool> diagnostics{false};
 std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(MemoryCounter::Count)> counters{};
-bool enabled() {
-    static const bool value = [] {
-        auto path = path_from_utf8(service_data_root()) / L"memory-diagnostics.enabled";
-        return GetFileAttributesW(path.wstring().c_str()) != INVALID_FILE_ATTRIBUTES;
-    }();
-    return value;
+bool marker_exists() {
+    auto path = path_from_utf8(service_data_root()) / L"memory-diagnostics.enabled";
+    return GetFileAttributesW(path.wstring().c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 const char *counter_name(MemoryCounter counter) {
     switch (counter) {
@@ -129,11 +129,20 @@ std::string virtual_stats() {
 } // namespace
 
 std::uint64_t memory_run() {
-    auto current = ++sequence;
-    return enabled() ? current : 0;
+    std::lock_guard<std::mutex> lock(sequence_mutex);
+    auto active = marker_exists();
+    if (active && !diagnostics.load()) {
+        sequence = 0;
+        for (auto &counter : counters)
+            counter.store(0);
+    }
+    diagnostics.store(active);
+    if (!active)
+        return 0;
+    return ++sequence;
 }
 void memory_counter(MemoryCounter counter) {
-    if (enabled() && counter < MemoryCounter::Count)
+    if (diagnostics.load() && counter < MemoryCounter::Count)
         ++counters[static_cast<std::size_t>(counter)];
 }
 void memory_snapshot(std::uint64_t run, const char *phase) {
@@ -143,13 +152,15 @@ void memory_snapshot(std::uint64_t run, const char *phase) {
         return;
     PROCESS_MEMORY_COUNTERS_EX process{};
     process.cb = sizeof(process);
+    DWORD memory_error = 0;
     if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&process), process.cb))
-        return;
+        memory_error = GetLastError();
     DWORD handles = 0;
     GetProcessHandleCount(GetCurrentProcess(), &handles);
     std::string line = "MEMORY n=" + std::to_string(run) + " phase=" + phase + " rss=" +
                        std::to_string(process.WorkingSetSize) + " private=" + std::to_string(process.PrivateUsage) +
-                       " handles=" + std::to_string(handles) + " virtual=" + virtual_stats() + " heaps=" + heap_stats();
+                       " handles=" + std::to_string(handles) + " memory_error=" + std::to_string(memory_error) +
+                       " virtual=" + virtual_stats() + " heaps=" + heap_stats();
     for (std::size_t i = 0; i < static_cast<std::size_t>(MemoryCounter::Count); ++i)
         line += std::string(" ") + counter_name(static_cast<MemoryCounter>(i)) + '=' +
                 std::to_string(counters[i].load());
