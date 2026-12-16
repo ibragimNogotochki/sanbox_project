@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -155,5 +156,10 @@ class SecurityTraceSubscription {
     std::unique_ptr<Impl> impl_;
 };
 void shutdown_security_trace();
+
+enum class MemoryCounter { Mitigation, MitigationTdh, Registry, RegistryTdh, FileStart, FileEnd, FileTdh, General, GeneralTdh, Count };
+std::uint64_t memory_run();
+void memory_counter(MemoryCounter counter);
+void memory_snapshot(std::uint64_t run, const char *phase);
 } // namespace sandbox::detail
 #endif

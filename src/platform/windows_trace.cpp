@@ -57,8 +57,19 @@ void add_warning(RunResult &result, const std::string &message) {
     if (!message.empty() && std::find(result.warnings.begin(), result.warnings.end(), message) == result.warnings.end())
         result.warnings.push_back(message);
 }
+void count_tdh(const EVENT_RECORD &record) {
+    if (provider_is(record.EventHeader.ProviderId, mitigation_provider))
+        memory_counter(MemoryCounter::MitigationTdh);
+    else if (provider_is(record.EventHeader.ProviderId, registry_provider))
+        memory_counter(MemoryCounter::RegistryTdh);
+    else if (provider_is(record.EventHeader.ProviderId, file_provider))
+        memory_counter(MemoryCounter::FileTdh);
+    else if (provider_is(record.EventHeader.ProviderId, general_provider))
+        memory_counter(MemoryCounter::GeneralTdh);
+}
 
 template <class T> bool property_dword(const EVENT_RECORD &record, const wchar_t *name, T &value) {
+    count_tdh(record);
     static_assert(sizeof(T) == sizeof(DWORD), "ETW DWORD property must be 32 bits");
     PROPERTY_DATA_DESCRIPTOR descriptor{};
     descriptor.PropertyName = reinterpret_cast<ULONGLONG>(name);
@@ -75,6 +86,7 @@ template <class T> bool property_dword(const EVENT_RECORD &record, const wchar_t
     return true;
 }
 bool property_pointer(const EVENT_RECORD &record, const wchar_t *name, std::uint64_t &value) {
+    count_tdh(record);
     PROPERTY_DATA_DESCRIPTOR descriptor{};
     descriptor.PropertyName = reinterpret_cast<ULONGLONG>(name);
     descriptor.ArrayIndex = ULONG_MAX;
@@ -90,6 +102,7 @@ bool property_pointer(const EVENT_RECORD &record, const wchar_t *name, std::uint
     return true;
 }
 bool property_string(const EVENT_RECORD &record, const wchar_t *name, std::wstring &value) {
+    count_tdh(record);
     PROPERTY_DATA_DESCRIPTOR descriptor{};
     descriptor.PropertyName = reinterpret_cast<ULONGLONG>(name);
     descriptor.ArrayIndex = ULONG_MAX;
@@ -666,6 +679,7 @@ class Trace {
             auto id = record.EventHeader.EventDescriptor.Id;
             if (id < 1 || id > 12 || record.EventHeader.EventDescriptor.Version != 0)
                 return;
+            memory_counter(MemoryCounter::Mitigation);
             DWORD pid = 0;
             if (!property_dword(record, L"CallingProcessId", pid))
                 (void)property_dword(record, L"ProcessId", pid);
@@ -753,6 +767,7 @@ class Trace {
             auto state = find(record.EventHeader.ProcessId);
             if (!state || (state->started && timestamp && timestamp < state->started && state->started - timestamp > 100))
                 return;
+            memory_counter(MemoryCounter::General);
             std::wstring mode, object_type, target;
             bool has_mode = property_string(record, L"Mode", mode);
             bool has_type = property_string(record, L"ObjectType", object_type);
@@ -788,17 +803,23 @@ class Trace {
             if (record.EventHeader.EventDescriptor.Version != 0)
                 return;
             auto state = find(record.EventHeader.ProcessId);
-            if (state && (!state->started || !timestamp || timestamp >= state->started || state->started - timestamp <= 100))
+            if (state && (!state->started || !timestamp || timestamp >= state->started || state->started - timestamp <= 100)) {
+                memory_counter(MemoryCounter::Registry);
                 registry_event(record, state);
+            }
         } else if (provider_is(record.EventHeader.ProviderId, file_provider)) {
             auto id = record.EventHeader.EventDescriptor.Id;
             auto version = record.EventHeader.EventDescriptor.Version;
             if (id == 12 && version <= 1) {
                 auto state = find(record.EventHeader.ProcessId);
-                if (state && (!state->started || !timestamp || timestamp >= state->started || state->started - timestamp <= 100))
+                if (state && (!state->started || !timestamp || timestamp >= state->started || state->started - timestamp <= 100)) {
+                    memory_counter(MemoryCounter::FileStart);
                     file_start(record, state);
-            } else if (id == 24 && version == 0)
+                }
+            } else if (id == 24 && version == 0) {
+                memory_counter(MemoryCounter::FileEnd);
                 file_end(record);
+            }
         }
     }
     static void append_event(const std::shared_ptr<RunTrace> &state, const SecurityEvent &event) {

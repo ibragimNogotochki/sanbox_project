@@ -135,6 +135,8 @@ jobs:
           }
       - name: Windows acceptance (disposable hosted VM)
         shell: pwsh
+        env:
+          SANDBOX_MEMORY_DIAGNOSTICS: '1'
         run: |
           try {
             & ./scripts/windows-acceptance.ps1 -BuildDir ./build -Setup -ConfirmDisposableVM

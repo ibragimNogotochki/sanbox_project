@@ -623,6 +623,11 @@ void map_exit(RunResult &result, DWORD code, DWORD pid) {
 } // namespace
 
 void launch_native(const LaunchContext &context, RunResult &result) {
+    struct MemoryScope {
+        std::uint64_t run = memory_run();
+        ~MemoryScope() { memory_snapshot(run, "end"); }
+    } memory_scope;
+    memory_snapshot(memory_scope.run, "start");
     result.run_id = context.run_id;
     result.profile = context.profile.name;
     result.reason = Reason::Exit;
@@ -630,15 +635,19 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     result.stderr_stream.ref = "runs/" + context.run_id + "/stderr.txt";
     auto start = Clock::now();
     RunState state(context.config, context.run_id, result);
+    memory_snapshot(memory_scope.run, "state");
     NetworkPolicy network(context.run_id, state.package_sid(), result);
+    memory_snapshot(memory_scope.run, "network");
     context.log("NETWORK run=" + context.run_id + " filters=8 package=" + state.package_sid() +
                 " sublayer_weight=" + std::to_string(network.sublayer_weight()));
     auto token = restricted_token(context.config, state.logon());
+    memory_snapshot(memory_scope.run, "token");
     enable_privilege(SE_ASSIGNPRIMARYTOKEN_NAME);
     enable_privilege(SE_INCREASE_QUOTA_NAME);
     auto identity = account_sid(context.config.identity);
     auto group = execution_group_sid(context.config.identity);
     auto executable = copy_payload(context.command, context.run_root / L"work", identity, state.package_sid(), group);
+    memory_snapshot(memory_scope.run, "copy");
     auto command = windows_command_line(executable, context.arguments);
     auto environment_identity = context.config.require_identity && !context.config.allow_system_token
                                      ? context.config.identity : "SYSTEM";
@@ -771,6 +780,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     auto trace_profile = context.profile;
     trace_profile.child_policy = child_attribute;
     SecurityTraceSubscription trace(pi.dwProcessId, trace_profile, win32k, result);
+    memory_snapshot(memory_scope.run, "trace");
     input.read.reset();
     output.write.reset();
     errors.write.reset();
@@ -862,6 +872,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
             map_exit(result, exit_code, pi.dwProcessId);
     }
     metrics(job.get(), process.get(), result);
+    memory_snapshot(memory_scope.run, "process-done");
     result.metrics.wall_ms =
         static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
     if (writer && writer->joinable())

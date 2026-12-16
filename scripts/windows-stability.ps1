@@ -138,8 +138,14 @@ if (Test-Path $configPath) {
 $payloadRoot = Join-Path $root 'payloads'
 $target = Join-Path $payloadRoot 'sandbox_payload.exe'
 $report = [ordered]@{ started_utc = [DateTime]::UtcNow.ToString('o'); requested_runs = $Runs; requested_crashes = $Crashes; completed_runs = 0; completed_crashes = 0; crash_service = [bool]$CrashService; restart_service = [bool]$RestartService; samples = @(); status = 'running' }
+$memoryDiagnostics = $env:SANDBOX_MEMORY_DIAGNOSTICS -eq '1'
+$memoryMarker = Join-Path $root 'memory-diagnostics.enabled'
 $job = $null
 try {
+    if ($memoryDiagnostics) {
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        New-Item -ItemType File -Force -Path $memoryMarker | Out-Null
+    }
     if ($RestartService) {
         $running = Get-Service -Name SandboxRunner -ErrorAction SilentlyContinue
         if ($null -ne $running -and $running.Status -ne 'Stopped') { Stop-Service -Name SandboxRunner -Force -ErrorAction Stop }
@@ -232,6 +238,23 @@ try {
     throw
 } finally {
     if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue }
+    if ($memoryDiagnostics) {
+        $log = Join-Path $root 'sandbox.log'
+        if (Test-Path $log) {
+            $lines = @(Select-String -LiteralPath $log -Pattern 'MEMORY n=' | Select-Object -Last 100)
+            foreach ($line in $lines) { Write-Host $line.Line }
+            if ($env:GITHUB_ACTIONS) {
+                foreach ($line in $lines) {
+                    if ($line.Line -match 'MEMORY n=(5|6|105|205|305|405|505) phase=(start|state|network|token|copy|trace|process-done|end)' -and
+                        ($Matches[1] -eq '6' -or $Matches[2] -eq 'end')) {
+                        $message = $line.Line -replace '%', '%25' -replace '\r', '%0D' -replace '\n', '%0A'
+                        Write-Host "::notice::$message"
+                    }
+                }
+            }
+        }
+        Remove-Item -LiteralPath $memoryMarker -Force -ErrorAction SilentlyContinue
+    }
     Write-Report
 }
 Write-Host "Stability checks completed; report: $ReportPath"
