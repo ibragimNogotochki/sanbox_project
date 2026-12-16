@@ -467,14 +467,11 @@ class Trace {
     }
     void finish(const std::shared_ptr<RunTrace> &state, RunResult &result) {
         if (session_ && (mitigation_ || general_ || registry_ || file_)) {
-            {
-                std::lock_guard<std::mutex> lock(control_mutex_);
-                auto code = ControlTraceW(session_, nullptr, &properties_.properties, EVENT_TRACE_CONTROL_FLUSH);
-                memory_trace_flush(code);
-            }
+            // Real-time ETW flushes automatically on its one-second timer. Forcing a flush on every
+            // short-lived run can retain private buffers in the consumer on some Windows builds.
+            // Wait for one timer interval plus scheduling slack before removing the PID subscription.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));
             memory_snapshot(state->memory_sequence, "trace-flush");
-            // FlushTrace queues delivery; give the consumer a bounded interval to process it.
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
             memory_snapshot(state->memory_sequence, "trace-delivery");
         }
         auto process_error = process_error_.load();
