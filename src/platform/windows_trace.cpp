@@ -381,13 +381,13 @@ class Trace {
             return;
         }
         memory_trace_state(1);
-        EVENT_TRACE_LOGFILEW log{};
-        log.LoggerName = name_.data();
-        log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
-        log.EventRecordCallback = event_callback;
-        log.BufferCallback = buffer_callback;
-        log.Context = this;
-        consumer_ = OpenTraceW(&log);
+        // OpenTrace may retain this structure for the lifetime of the consumer. Keep it in Trace,
+        // not in the constructor stack frame reused while ProcessTrace runs on another thread.
+        log_.LoggerName = name_.data();
+        log_.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+        log_.EventRecordCallback = event_callback;
+        log_.Context = this;
+        consumer_ = OpenTraceW(&log_);
         if (consumer_ == INVALID_PROCESSTRACE_HANDLE) {
             auto error = GetLastError();
             session_warning_ = warning("security audit consumer", error ? error : ERROR_GEN_FAILURE);
@@ -531,6 +531,7 @@ class Trace {
         std::copy(name_.begin(), name_.end(), stats.name);
         if (ControlTraceW(session_, nullptr, &stats.properties, EVENT_TRACE_CONTROL_QUERY) != ERROR_SUCCESS)
             return {};
+        memory_trace_buffers(stats.properties.BuffersWritten);
         return {stats.properties.EventsLost, stats.properties.RealTimeBuffersLost};
     }
     struct FileRequest {
@@ -690,10 +691,6 @@ class Trace {
         event.detail = "Windows kernel registry operation returned a security denial";
         append_event(state, event);
     }
-    static ULONG WINAPI buffer_callback(PEVENT_TRACE_LOGFILEW) {
-        // Loss statistics are queried from EVENT_TRACE_PROPERTIES, not this callback's unused EventsLost field.
-        return TRUE;
-    }
     static VOID WINAPI event_callback(PEVENT_RECORD record) {
         if (record && record->UserContext)
             static_cast<Trace *>(record->UserContext)->event(*record);
@@ -710,6 +707,7 @@ class Trace {
         return !runs_.empty();
     }
     void event(const EVENT_RECORD &record) {
+        memory_counter(MemoryCounter::Event);
         auto timestamp = event_time(record);
         if (provider_is(record.EventHeader.ProviderId, mitigation_provider)) {
             auto id = record.EventHeader.EventDescriptor.Id;
@@ -871,6 +869,7 @@ class Trace {
     }
     std::wstring name_;
     TraceProperties properties_;
+    EVENT_TRACE_LOGFILEW log_{};
     TRACEHANDLE session_ = 0;
     TRACEHANDLE consumer_ = INVALID_PROCESSTRACE_HANDLE;
     std::thread thread_;

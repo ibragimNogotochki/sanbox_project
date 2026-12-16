@@ -73,7 +73,7 @@ function Write-MemoryDiagnostics {
             $lines | ForEach-Object { $_.Line } | Set-Content -LiteralPath (Join-Path $directory 'windows-memory.log') -Encoding UTF8
             foreach ($line in $lines) { Write-Host $line.Line }
             if ($env:GITHUB_ACTIONS) {
-                $ends = @(); $phases = @(); $virtuals = @(); $regionSamples = @(); $etw = ''; $traceStatus = ''; $lastHeap = ''; $lastRegions = ''; $lastDeltas = ''
+                $ends = @(); $phases = @(); $virtuals = @(); $regionSamples = @(); $etw = ''; $traceStatus = ''; $traceBuffers = ''; $traceEvents = ''; $lastHeap = ''; $lastRegions = ''; $lastDeltas = ''
                 foreach ($line in $lines) {
                     if ($line.Line -match 'MEMORY-AGG n=(\d+) phase=finished deltas=(\S+)') { $lastDeltas = "$($Matches[1]):$($Matches[2])" }
                     if ($line.Line -match 'MEMORY n=(\d+) phase=([a-z-]+) rss=(\d+) private=(\d+) handles=(\d+) memory_error=(\d+) virtual=(\S+) heaps=0:(\d+)/(\d+)') {
@@ -91,13 +91,15 @@ function Write-MemoryDiagnostics {
                             if ($line.Line -match 'mitigation=(\d+) mitigation_tdh=(\d+) registry=(\d+) registry_tdh=(\d+) file_start=(\d+) file_end=(\d+) file_tdh=(\d+) general=(\d+) general_tdh=(\d+)') {
                                 $etw = "$($Matches[1])/$($Matches[2])/$($Matches[3])/$($Matches[4])/$($Matches[5])/$($Matches[6])/$($Matches[7])/$($Matches[8])/$($Matches[9])"
                             }
-                            if ($line.Line -match 'trace_state=(\d+) trace_flush_code=(\d+) trace_flush_calls=(\d+) trace_flush_errors=(\d+)') {
+                            if ($line.Line -match 'trace_state=(\d+) trace_flush_code=(\d+) trace_flush_calls=(\d+) trace_flush_errors=(\d+) trace_buffers_written=(\d+)') {
                                 $traceStatus = "$($Matches[1])/$($Matches[2])/$($Matches[3])/$($Matches[4])"
+                                $traceBuffers = $Matches[5]
                             }
+                            if ($line.Line -match ' event=(\d+)') { $traceEvents = $Matches[1] }
                         }
                     }
                 }
-                if ($ends.Count) { Write-Host "::notice::stability memory checkpoints (rss/private/handles/heap/blocks): $($ends -join ', ') ETW=$etw trace=$traceStatus virtual=$($virtuals -join ',')" }
+                if ($ends.Count) { Write-Host "::notice::stability memory checkpoints (rss/private/handles/heap/blocks): $($ends -join ', ') ETW=$etw trace=$traceStatus buffers=$traceBuffers events=$traceEvents virtual=$($virtuals -join ',')" }
                 if ($phases.Count) { Write-Host "::notice::stability memory phases (rss/private/handles/heap/blocks): $($phases -join ', ')" }
                 if ($lastHeap) { Write-Host "::notice::stability memory final heap: $lastHeap regions=$lastRegions" }
                 if ($regionSamples.Count) { Write-Host "::notice::stability memory virtual regions: $($regionSamples -join '; ')" }

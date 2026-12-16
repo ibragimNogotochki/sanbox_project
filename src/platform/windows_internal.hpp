@@ -159,9 +159,10 @@ class SecurityTraceSubscription {
 };
 void shutdown_security_trace();
 
-enum class MemoryCounter { Mitigation, MitigationTdh, Registry, RegistryTdh, FileStart, FileEnd, FileTdh, General, GeneralTdh, Count };
+enum class MemoryCounter { Mitigation, MitigationTdh, Registry, RegistryTdh, FileStart, FileEnd, FileTdh, General, GeneralTdh, Event, Count };
 void memory_counter(MemoryCounter counter);
 void memory_trace_state(std::uint32_t state);
 void memory_trace_flush(std::uint32_t code);
+void memory_trace_buffers(std::uint64_t count);
 } // namespace sandbox::detail
 #endif
