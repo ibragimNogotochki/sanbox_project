@@ -284,6 +284,7 @@ int integration(const std::string &payload) {
     config.runs_root = root.string();
     config.allowed_roots = {std::filesystem::path(payload).parent_path().string(), "/bin", "/usr/bin"};
     config.max_parallel = 1;
+    config.max_history = 2;
     auto runner = create_runner(config);
 #endif
     RunRequest request;
@@ -294,13 +295,23 @@ int integration(const std::string &payload) {
     require(r.reason == Reason::Exit && r.stdout_stream.data == "hello\n", "integration stdout");
 #ifndef _WIN32
     require(r.security_events.empty(), "Linux development backend reports no security events");
+    auto first_history_id = r.run_id;
 #endif
     request.arguments = {"stderr"};
     r = runner->run(request);
     require(r.reason == Reason::Exit && r.stderr_stream.data == "error text\n", "integration stderr");
+#ifndef _WIN32
+    auto second_history_id = r.run_id;
+#endif
     request.arguments = {"exit42"};
     r = runner->run(request);
     require(r.reason == Reason::Exit && r.exit_code == 42, "integration exit code");
+#ifndef _WIN32
+    auto bounded_history = runner->history();
+    require(bounded_history.size() == 2 && bounded_history[0].run_id == second_history_id &&
+                bounded_history[1].run_id == r.run_id && first_history_id != second_history_id,
+            "integration history evicts the oldest result at its configured limit");
+#endif
     require(std::none_of(r.security_events.begin(), r.security_events.end(),
                          [](const SecurityEvent &event) { return event.type == SecurityEventType::SpawnAttempt; }),
             "ordinary exit is not a spawn attempt");

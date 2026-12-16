@@ -109,7 +109,7 @@ std::wstring environment_block(const LaunchContext &context, const std::string &
 std::wstring windows_command_line(const std::string &executable, const std::vector<std::string> &args);
 std::string copy_payload(const std::string &executable, const std::filesystem::path &work, const std::string &sid,
                           const std::string &package = "", const std::string &group = "");
-Handle identity_logon(const std::string &name);
+Handle identity_logon(const std::string &name, std::uint64_t memory_sequence = 0);
 Handle restricted_token(const RunnerConfig &config, HANDLE logon);
 bool is_system();
 void verify_low_integrity(HANDLE token);
@@ -132,7 +132,8 @@ class RunState {
 };
 class NetworkPolicy {
   public:
-    NetworkPolicy(const std::string &run_id, const std::string &package, RunResult &result);
+    NetworkPolicy(const std::string &run_id, const std::string &package, RunResult &result,
+                  std::uint64_t memory_sequence = 0);
     ~NetworkPolicy();
     NetworkPolicy(const NetworkPolicy &) = delete;
     NetworkPolicy &operator=(const NetworkPolicy &) = delete;

@@ -643,7 +643,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     RunState state(context.config, context.run_id, result, memory_scope.run);
     memory_snapshot(memory_scope.run, "state");
     PhaseGuard state_cleanup{memory_scope.run, "state-cleanup"};
-    NetworkPolicy network(context.run_id, state.package_sid(), result);
+    NetworkPolicy network(context.run_id, state.package_sid(), result, memory_scope.run);
     memory_snapshot(memory_scope.run, "network");
     PhaseGuard network_cleanup{memory_scope.run, "network-cleanup"};
     context.log("NETWORK run=" + context.run_id + " filters=8 package=" + state.package_sid() +
@@ -662,6 +662,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     auto payload_environment = environment_block(context, environment_identity);
     auto local_appdata = identity_local_appdata(state.logon());
     auto environment = environment_block(context, environment_identity, local_appdata);
+    memory_snapshot(memory_scope.run, "environment");
     Handle job(CreateJobObjectW(nullptr, nullptr));
     if (!job.get())
         win_check(false, "CreateJobObject");
@@ -669,10 +670,12 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     if (!iocp.get())
         win_check(false, "CreateIoCompletionPort");
     setup_job(job.get(), iocp.get(), context.profile, result);
+    memory_snapshot(memory_scope.run, "job");
     auto descriptor = security_descriptor("", true, false, false, state.package_sid());
     auto input = pipe(descriptor, true);
     auto output = pipe(descriptor, false);
     auto errors = pipe(descriptor, false);
+    memory_snapshot(memory_scope.run, "pipes");
     std::array<HANDLE, 3> handles{input.read.get(), output.write.get(), errors.write.get()};
     for (auto handle : handles) {
         DWORD flags = 0;
@@ -772,6 +775,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     if (!process.get())
         throw Error(launch_failure(last ? last : ERROR_NOT_SUPPORTED, token.get(), state.logon(), identity, group,
                                     state.package_sid(), executable, (context.run_root / L"work").wstring()));
+    memory_snapshot(memory_scope.run, "spawn");
     BOOL in_job = FALSE;
     if (!IsProcessInJob(process.get(), job.get(), &in_job))
         win_check(false, "IsProcessInJob");
@@ -785,6 +789,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     process_token.reset();
     restore_payload_environment(process.get(), payload_environment);
     query_policy(process.get(), result, context.profile);
+    memory_snapshot(memory_scope.run, "verify");
     auto trace_profile = context.profile;
     trace_profile.child_policy = child_attribute;
     PhaseGuard trace_finished{memory_scope.run, "trace-finished"};

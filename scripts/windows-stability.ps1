@@ -66,15 +66,16 @@ function Write-MemoryDiagnostics {
     try {
         $log = Join-Path $root 'sandbox.log'
         $lines = @()
-        if (Test-Path $log) { $lines = @(Select-String -LiteralPath $log -Pattern 'MEMORY n=') }
+        if (Test-Path $log) { $lines = @(Select-String -LiteralPath $log -Pattern 'MEMORY(?:-AGG)? n=') }
         if ($lines.Count) {
             $directory = Split-Path -Parent $ReportPath
             if ($directory -and -not (Test-Path $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
             $lines | ForEach-Object { $_.Line } | Set-Content -LiteralPath (Join-Path $directory 'windows-memory.log') -Encoding UTF8
             foreach ($line in $lines) { Write-Host $line.Line }
             if ($env:GITHUB_ACTIONS) {
-                $ends = @(); $phases = @(); $virtuals = @(); $etw = ''; $lastHeap = ''; $lastRegions = ''
+                $ends = @(); $phases = @(); $virtuals = @(); $etw = ''; $lastHeap = ''; $lastRegions = ''; $lastDeltas = ''
                 foreach ($line in $lines) {
+                    if ($line.Line -match 'MEMORY-AGG n=(\d+) phase=finished deltas=(\S+)') { $lastDeltas = "$($Matches[1]):$($Matches[2])" }
                     if ($line.Line -match 'MEMORY n=(\d+) phase=([a-z-]+) rss=(\d+) private=(\d+) handles=(\d+) memory_error=(\d+) virtual=(\S+) heaps=0:(\d+)/(\d+)') {
                         $n = $Matches[1]; $phase = $Matches[2]; $rss = $Matches[3]; $private = $Matches[4]; $handles = $Matches[5]; $heap = $Matches[8]; $blocks = $Matches[9]
                         $value = "${n}:${phase}=$rss/$private/$handles/$heap/$blocks"
@@ -95,6 +96,7 @@ function Write-MemoryDiagnostics {
                 if ($ends.Count) { Write-Host "::notice::stability memory checkpoints (rss/private/handles/heap/blocks): $($ends -join ', ') ETW=$etw virtual=$($virtuals -join ',')" }
                 if ($phases.Count) { Write-Host "::notice::stability memory phases (rss/private/handles/heap/blocks): $($phases -join ', ')" }
                 if ($lastHeap) { Write-Host "::notice::stability memory final heap: $lastHeap regions=$lastRegions" }
+                if ($lastDeltas) { Write-Host "::notice::stability memory allocation deltas (samples/rss/private/positive/negative/max/min): $lastDeltas" }
             }
         }
         if ($env:GITHUB_ACTIONS) {

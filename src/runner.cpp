@@ -36,6 +36,10 @@ class LocalRunner final : public ISandboxRunner {
 #endif
     }
     RunResult run(const RunRequest &request) override {
+#ifdef _WIN32
+        auto memory_sequence = detail::memory_run();
+        detail::memory_snapshot(memory_sequence, "request");
+#endif
         RunResult result;
         result.run_id = request.run_id.empty() || !is_valid_run_id(request.run_id) ? new_run_id() : request.run_id;
         result.profile = request.profile;
@@ -43,13 +47,13 @@ class LocalRunner final : public ISandboxRunner {
         result.stderr_stream.ref = "runs/" + result.run_id + "/stderr.txt";
         auto started = detail::Clock::now();
         std::shared_ptr<std::atomic<bool>> token;
-#ifdef _WIN32
-        std::uint64_t memory_sequence = 0;
-#endif
         try {
             detail::validate_request(request);
             auto profile = detail::resolve_profile(request, profiles_);
             auto command = detail::validate_command_path(request.command, config_.allowed_roots, !is_windows());
+#ifdef _WIN32
+            detail::memory_snapshot(memory_sequence, "validated");
+#endif
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 if (stopping_)
@@ -88,8 +92,7 @@ class LocalRunner final : public ISandboxRunner {
                 ctx.log = [this](const std::string &message) { log(message); };
                 log("START run=" + result.run_id + " profile=" + profile.name);
 #ifdef _WIN32
-                ctx.memory_sequence = detail::memory_run();
-                memory_sequence = ctx.memory_sequence;
+                ctx.memory_sequence = memory_sequence;
                 detail::memory_snapshot(ctx.memory_sequence, "prepare");
 #endif
                 detail::prepare_run_directory(ctx.run_root, config_.identity,
@@ -192,9 +195,9 @@ class LocalRunner final : public ISandboxRunner {
             std::lock_guard<std::mutex> lock(mutex_);
             if (token && active_.count(result.run_id) && active_[result.run_id] == token)
                 active_.erase(result.run_id);
-            history_.push_back(result);
-            if (history_.size() > config_.max_history)
+            if (history_.size() >= config_.max_history)
                 history_.erase(history_.begin());
+            history_.push_back(result);
             std::uint64_t retained = 0;
             for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
                 auto size = it->stdout_stream.data.size() + it->stderr_stream.data.size();

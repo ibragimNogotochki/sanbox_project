@@ -75,15 +75,18 @@ void cleanup_error(RunResult &result, const std::string &message) {
 } // namespace
 
 struct NetworkPolicy::Impl {
-    Impl(const std::string &run_id, const std::string &package) : id(run_id), sid(sid_bytes(package)), sublayer(random_guid()) {
+    Impl(const std::string &run_id, const std::string &package, std::uint64_t sequence) : id(run_id), sid(sid_bytes(package)),
+        sublayer(random_guid()), memory_sequence(sequence) {
         session_name = L"SandboxRunner " + wide_from_utf8(run_id) + L" network session";
         sublayer_name = L"SandboxRunner " + wide_from_utf8(run_id) + L" network";
+        memory_snapshot(memory_sequence, "network-guid");
     }
     void initialize() {
         FWPM_SESSION0 session{};
         session.displayData.name = session_name.data();
         session.flags = dynamic_session;
         wfp_check(FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine), "FwpmEngineOpen0");
+        memory_snapshot(memory_sequence, "network-open");
         FWPM_SUBLAYER0 layer{};
         layer.subLayerKey = sublayer;
         layer.displayData.name = sublayer_name.data();
@@ -106,6 +109,7 @@ struct NetworkPolicy::Impl {
             assigned_weight = weight;
         } else
             throw Error("WFP network sublayer verification returned no object");
+        memory_snapshot(memory_sequence, "network-layer");
         for (const auto &entry : layers) {
             FWPM_FILTER_CONDITION0 condition{};
             condition.fieldKey = condition_package;
@@ -145,6 +149,7 @@ struct NetworkPolicy::Impl {
             if (!valid)
                 throw Error("WFP filter verification failed for " + utf8_from_wide(entry.name));
         }
+        memory_snapshot(memory_sequence, "network-filters");
     }
     void cleanup() {
         if (!engine)
@@ -171,13 +176,15 @@ struct NetworkPolicy::Impl {
     GUID sublayer{};
     std::wstring session_name;
     std::wstring sublayer_name;
+    std::uint64_t memory_sequence = 0;
     HANDLE engine = nullptr;
     bool sublayer_added = false;
     UINT16 assigned_weight = 0;
     std::vector<UINT64> filters;
 };
-NetworkPolicy::NetworkPolicy(const std::string &run_id, const std::string &package, RunResult &result)
-    : impl_(std::make_unique<Impl>(run_id, package)), result_(result) {
+NetworkPolicy::NetworkPolicy(const std::string &run_id, const std::string &package, RunResult &result,
+                             std::uint64_t memory_sequence)
+    : impl_(std::make_unique<Impl>(run_id, package, memory_sequence)), result_(result) {
     try {
         impl_->initialize();
     } catch (const std::exception &e) {

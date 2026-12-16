@@ -274,13 +274,16 @@ void provision_identity(const std::string &name) {
     }
 }
 
-Handle identity_logon(const std::string &name) {
+Handle identity_logon(const std::string &name, std::uint64_t memory_sequence) {
     ensure_identity(name, false);
+    memory_snapshot(memory_sequence, "identity-ensure");
     auto password = load_password(name);
+    memory_snapshot(memory_sequence, "identity-secret");
     Handle logon;
     if (!LogonUserW(wide_from_utf8(name).c_str(), L".", password.value.data(), LOGON32_LOGON_BATCH,
                     LOGON32_PROVIDER_DEFAULT, logon.address()))
         win_check(false, "LogonUser (batch)");
+    memory_snapshot(memory_sequence, "identity-logon");
     return logon;
 }
 Handle restricted_token(const RunnerConfig &config, HANDLE logon) {

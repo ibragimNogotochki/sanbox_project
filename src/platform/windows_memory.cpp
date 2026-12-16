@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <string>
 
@@ -19,6 +20,79 @@ std::mutex sequence_mutex;
 std::uint64_t sequence = 0;
 std::atomic<bool> diagnostics{false};
 std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(MemoryCounter::Count)> counters{};
+constexpr const char *phase_names[] = {
+    "request", "validated", "prepare", "prepared", "start", "state-mutex", "identity-ensure", "identity-secret",
+    "identity-logon", "state-logon", "state-profile", "state-session", "state-caller-check", "state-marker", "state-package",
+    "state-caller", "state", "network-guid", "network-open", "network-layer", "network-filters", "network", "token", "copy",
+    "environment", "job", "pipes", "spawn", "verify", "trace", "process-done", "trace-flush", "trace-delivery", "trace-loss",
+    "trace-cleared", "trace-finished", "network-cleanup", "state-cleanup", "end", "cleanup", "cleaned", "logged", "finished"};
+constexpr std::size_t phase_count = sizeof(phase_names) / sizeof(phase_names[0]);
+struct PhaseStats {
+    std::uint64_t samples = 0;
+    std::int64_t rss = 0, private_bytes = 0, positive = 0, negative = 0;
+    std::int64_t maximum = 0, minimum = 0;
+};
+std::array<PhaseStats, phase_count> phase_stats{};
+std::mutex phase_mutex;
+struct LastPhase {
+    std::uint64_t run = 0;
+    std::size_t phase = 0;
+    std::int64_t rss = 0, private_bytes = 0;
+};
+thread_local LastPhase last_phase;
+void reset_phases() {
+    std::lock_guard<std::mutex> lock(phase_mutex);
+    for (auto &stats : phase_stats)
+        stats = {};
+    last_phase = {};
+}
+void sample_phase(std::uint64_t run, const char *phase, const PROCESS_MEMORY_COUNTERS_EX &process) {
+    std::size_t index = 0;
+    while (index < phase_count && std::strcmp(phase_names[index], phase) != 0)
+        ++index;
+    if (index == phase_count)
+        return;
+    auto rss = static_cast<std::int64_t>(process.WorkingSetSize);
+    auto private_bytes = static_cast<std::int64_t>(process.PrivateUsage);
+    if (run == 1 && index == 0)
+        last_phase = {};
+    if (last_phase.run == run || (index == 0 && last_phase.run + 1 == run && last_phase.phase == phase_count - 1)) {
+        auto rss_delta = rss - last_phase.rss;
+        auto private_delta = private_bytes - last_phase.private_bytes;
+        std::lock_guard<std::mutex> lock(phase_mutex);
+        auto &stats = phase_stats[index];
+        ++stats.samples;
+        stats.rss += rss_delta;
+        stats.private_bytes += private_delta;
+        if (private_delta > 0) {
+            stats.positive += private_delta;
+            stats.maximum = std::max(stats.maximum, private_delta);
+        } else if (private_delta < 0) {
+            stats.negative += private_delta;
+            stats.minimum = std::min(stats.minimum, private_delta);
+        }
+    }
+    last_phase = {run, index, rss, private_bytes};
+}
+void report_phases(std::uint64_t run, const char *phase) {
+    if (std::strcmp(phase, "finished") != 0 || (run > 8 && run % 100 != 5 && run % 100 != 6))
+        return;
+    std::string line = "MEMORY-AGG n=" + std::to_string(run) + " phase=finished deltas=";
+    {
+        std::lock_guard<std::mutex> lock(phase_mutex);
+        for (std::size_t i = 0; i < phase_count; ++i) {
+            const auto &stats = phase_stats[i];
+            if (!stats.samples)
+                continue;
+            if (line.back() != '=')
+                line += ',';
+            line += std::string(phase_names[i]) + ':' + std::to_string(stats.samples) + '/' + std::to_string(stats.rss) +
+                    '/' + std::to_string(stats.private_bytes) + '/' + std::to_string(stats.positive) + '/' +
+                    std::to_string(stats.negative) + '/' + std::to_string(stats.maximum) + '/' + std::to_string(stats.minimum);
+        }
+    }
+    emit_log(default_config().log_file, line);
+}
 bool marker_exists() {
     auto path = path_from_utf8(service_data_root()) / L"memory-diagnostics.enabled";
     return GetFileAttributesW(path.wstring().c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -157,6 +231,7 @@ std::uint64_t memory_run() {
         sequence = 0;
         for (auto &counter : counters)
             counter.store(0);
+        reset_phases();
     }
     diagnostics.store(active);
     if (!active)
@@ -168,15 +243,19 @@ void memory_counter(MemoryCounter counter) {
         ++counters[static_cast<std::size_t>(counter)];
 }
 void memory_snapshot(std::uint64_t run, const char *phase) {
-    if (!run || (run > 8 && run % 100 != 5 && run % 100 != 6))
-        return;
-    if (run > 8 && run % 100 == 6 && std::string(phase) != "end")
+    if (!run)
         return;
     PROCESS_MEMORY_COUNTERS_EX process{};
     process.cb = sizeof(process);
     DWORD memory_error = 0;
     if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&process), process.cb))
         memory_error = GetLastError();
+    if (!memory_error)
+        sample_phase(run, phase, process);
+    report_phases(run, phase);
+    if ((run > 8 && run % 100 != 5 && run % 100 != 6) ||
+        (run > 8 && run % 100 == 6 && std::strcmp(phase, "end") != 0))
+        return;
     DWORD handles = 0;
     GetProcessHandleCount(GetCurrentProcess(), &handles);
     std::string line = "MEMORY n=" + std::to_string(run) + " phase=" + phase + " rss=" +

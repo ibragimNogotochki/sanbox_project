@@ -131,7 +131,7 @@ class Impersonation {
 class IdentitySession {
   public:
     explicit IdentitySession(const std::string &identity, std::uint64_t memory_sequence = 0) : user_(wide_from_utf8(identity)) {
-        token_ = identity_logon(identity);
+        token_ = identity_logon(identity, memory_sequence);
         memory_snapshot(memory_sequence, "state-logon");
         enable_privilege(SE_BACKUP_NAME);
         enable_privilege(SE_RESTORE_NAME);
@@ -333,6 +333,7 @@ struct RunState::Impl {
         session = std::make_unique<IdentitySession>(identity, memory_sequence);
         memory_snapshot(memory_sequence, "state-session");
         caller = caller_distinct(identity);
+        memory_snapshot(memory_sequence, "state-caller-check");
         bool stale = marker_exists(marker);
         if (stale)
             remove_profiles(*session, name, caller);
