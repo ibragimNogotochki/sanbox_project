@@ -166,6 +166,13 @@ class Payload {
             value.resize(end);
         return true;
     }
+    bool skip_sized(bool bytes) {
+        std::uint16_t length = 0;
+        if (!u16(length) || (bytes && (length % 2)))
+            return false;
+        auto count = bytes ? length / 2 : length;
+        return skip(static_cast<std::size_t>(count) * sizeof(wchar_t));
+    }
     bool null_string(std::wstring &value) {
         if (!data_)
             return false;
@@ -198,6 +205,18 @@ class Payload {
     std::size_t offset_ = 0;
 };
 
+bool raw_mitigation_pid(const EVENT_RECORD &record, bool bytes, bool aligned, DWORD &pid) {
+    Payload data(record);
+    if (!data.skip_sized(bytes) || !data.skip_sized(bytes))
+        return false;
+    if (aligned)
+        data.align(4);
+    std::uint32_t value = 0;
+    if (!data.u32(value) || !value)
+        return false;
+    pid = value;
+    return true;
+}
 bool raw_mitigation(const EVENT_RECORD &record, bool bytes, bool aligned, DWORD &pid, std::wstring &target) {
     Payload data(record);
     std::wstring ignored;
@@ -264,6 +283,14 @@ std::wstring join_target(const std::wstring &base, const std::wstring &name) {
     if (base.back() == L'\\' || name.front() == L'\\')
         return base + name;
     return base + L"\\" + name;
+}
+bool raw_registry_status(const EVENT_RECORD &record, std::uint32_t &status) {
+    Payload data(record);
+    auto id = record.EventHeader.EventDescriptor.Id;
+    auto size = pointer_size(record);
+    if (!data.skip(id == 1 || id == 2 ? 2 * size : size) || !data.u32(status))
+        return false;
+    return status == 0 || (status & 0xc0000000U) == 0xc0000000U || (status & 0xc0000000U) == 0x80000000U;
 }
 bool raw_registry(const EVENT_RECORD &record, std::uint32_t &status, std::wstring &target) {
     Payload data(record);
@@ -616,35 +643,30 @@ class Trace {
         if (!action)
             return;
         std::uint32_t status = 0;
-        bool has_status = property_dword(record, L"Status", status);
-        std::wstring target, base, name, value;
-        bool has_target = false;
-        if (record.EventHeader.EventDescriptor.Id == 1 || record.EventHeader.EventDescriptor.Id == 2) {
-            bool has_base = property_string(record, L"BaseName", base);
-            bool has_name = property_string(record, L"RelativeName", name);
-            has_target = has_base && has_name;
-            target = join_target(base, name);
-        } else {
-            has_target = property_string(record, L"KeyName", target);
-            if (record.EventHeader.EventDescriptor.Id == 5 || record.EventHeader.EventDescriptor.Id == 6 ||
-                record.EventHeader.EventDescriptor.Id == 7) {
-                bool has_value = property_string(record, L"ValueName", value);
-                has_target = has_target && has_value;
-                target = join_target(target, value);
-            }
-        }
-        if (!has_status || !has_target) {
-            std::uint32_t raw_status = 0;
-            std::wstring raw_target;
-            if (raw_registry(record, raw_status, raw_target)) {
-                if (!has_status)
-                    status = raw_status;
-                if (!has_target && target.empty())
-                    target = raw_target;
-            }
-        }
-        if (!access_status(status))
+        bool has_status = raw_registry_status(record, status);
+        if (!has_status)
+            has_status = property_dword(record, L"Status", status);
+        if (!has_status || !access_status(status))
             return;
+        std::wstring target, base, name, value;
+        std::uint32_t raw_status = 0;
+        bool has_target = raw_registry(record, raw_status, target) && !target.empty();
+        if (!has_target) {
+            if (record.EventHeader.EventDescriptor.Id == 1 || record.EventHeader.EventDescriptor.Id == 2) {
+                bool has_base = property_string(record, L"BaseName", base);
+                bool has_name = property_string(record, L"RelativeName", name);
+                has_target = has_base && has_name;
+                target = join_target(base, name);
+            } else {
+                has_target = property_string(record, L"KeyName", target);
+                if (record.EventHeader.EventDescriptor.Id == 5 || record.EventHeader.EventDescriptor.Id == 6 ||
+                    record.EventHeader.EventDescriptor.Id == 7) {
+                    bool has_value = property_string(record, L"ValueName", value);
+                    has_target = has_target && has_value;
+                    target = join_target(target, value);
+                }
+            }
+        }
         SecurityEvent event;
         event.type = SecurityEventType::AccessDenied;
         event.action = action;
@@ -673,6 +695,10 @@ class Trace {
         auto it = runs_.find(pid);
         return it == runs_.end() ? std::shared_ptr<RunTrace>{} : it->second;
     }
+    bool has_runs() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return !runs_.empty();
+    }
     void event(const EVENT_RECORD &record) {
         auto timestamp = event_time(record);
         if (provider_is(record.EventHeader.ProviderId, mitigation_provider)) {
@@ -680,20 +706,17 @@ class Trace {
             if (id < 1 || id > 12 || record.EventHeader.EventDescriptor.Version != 0)
                 return;
             memory_counter(MemoryCounter::Mitigation);
-            DWORD pid = 0;
-            if (!property_dword(record, L"CallingProcessId", pid))
-                (void)property_dword(record, L"ProcessId", pid);
+            if (!has_runs())
+                return;
+            DWORD pid = record.EventHeader.ProcessId;
             auto state = find(pid);
+            bool raw_pid_found = false;
             if (!state) {
-                pid = record.EventHeader.ProcessId;
-                state = find(pid);
-            }
-            if (!state) {
-                DWORD raw_pid = 0;
-                std::wstring target;
                 for (bool bytes : {false, true}) {
                     for (bool aligned : {false, true}) {
-                        if (raw_mitigation(record, bytes, aligned, raw_pid, target)) {
+                        DWORD raw_pid = 0;
+                        if (raw_mitigation_pid(record, bytes, aligned, raw_pid)) {
+                            raw_pid_found = true;
                             state = find(raw_pid);
                             if (state) {
                                 pid = raw_pid;
@@ -704,6 +727,13 @@ class Trace {
                     if (state)
                         break;
                 }
+            }
+            if (!state && !raw_pid_found) {
+                // The manifest is authoritative for version 0. Only unknown raw layouts need TDH;
+                // decoding every global mitigation event can retain memory in the service.
+                if (!property_dword(record, L"CallingProcessId", pid))
+                    (void)property_dword(record, L"ProcessId", pid);
+                state = find(pid);
             }
             if (!state || (state->started && timestamp && timestamp < state->started && state->started - timestamp > 100))
                 return;
@@ -740,11 +770,7 @@ class Trace {
                 event.action = "signature";
             }
             std::wstring target;
-            if (id == 3 || id == 4)
-                (void)property_string(record, L"ChildImagePathName", target);
-            else if (id == 5 || id == 6 || id == 11 || id == 12)
-                (void)property_string(record, L"ImageName", target);
-            if (target.empty()) {
+            if (id == 3 || id == 4 || id == 5 || id == 6 || id == 11 || id == 12) {
                 DWORD raw_pid = 0;
                 for (bool bytes : {false, true}) {
                     for (bool aligned : {false, true}) {
@@ -755,6 +781,12 @@ class Trace {
                     }
                     if (!target.empty())
                         break;
+                }
+                if (target.empty()) {
+                    if (id == 3 || id == 4)
+                        (void)property_string(record, L"ChildImagePathName", target);
+                    else
+                        (void)property_string(record, L"ImageName", target);
                 }
             }
             event.target = utf8(target);
