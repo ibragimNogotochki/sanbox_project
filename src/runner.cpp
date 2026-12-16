@@ -24,6 +24,7 @@ class LocalRunner final : public ISandboxRunner {
   public:
     explicit LocalRunner(RunnerConfig config) : config_(std::move(config)) {
         detail::validate_config(config_);
+        history_.reserve(config_.max_history);
         profiles_ = load_profiles(config_.profiles_file);
         std::error_code ec;
         std::filesystem::create_directories(detail::path_from_utf8(config_.runs_root), ec);
