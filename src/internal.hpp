@@ -22,6 +22,7 @@ struct LaunchContext {
     RunnerConfig config;
     std::atomic<bool> *cancelled = nullptr;
     std::function<void(const std::string &)> log;
+    std::uint64_t memory_sequence = 0;
 };
 
 SANDBOX_API std::string read_file(const std::string &path, std::size_t max = 1024 * 1024);
@@ -70,6 +71,8 @@ int run_service(const std::string &config_path, bool console);
 void serve_pipe(const RunnerConfig &config, std::atomic<bool> &stopping);
 std::string pipe_exchange(const std::string &pipe_name, const std::string &request, std::uint32_t timeout_ms);
 std::string process_error(const std::string &operation, unsigned long code);
+std::uint64_t memory_run();
+void memory_snapshot(std::uint64_t run, const char *phase);
 #else
 inline bool native_available() {
     return false;

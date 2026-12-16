@@ -117,7 +117,7 @@ std::string run_package_sid(const std::string &run_id);
 void verify_appcontainer(HANDLE token, const std::string &package);
 class RunState {
   public:
-    RunState(const RunnerConfig &config, const std::string &run_id, RunResult &result);
+    RunState(const RunnerConfig &config, const std::string &run_id, RunResult &result, std::uint64_t memory_sequence = 0);
     ~RunState();
     RunState(const RunState &) = delete;
     RunState &operator=(const RunState &) = delete;
@@ -145,7 +145,8 @@ class NetworkPolicy {
 };
 class SecurityTraceSubscription {
   public:
-    SecurityTraceSubscription(DWORD pid, const Profile &profile, bool win32k, RunResult &result);
+    SecurityTraceSubscription(DWORD pid, const Profile &profile, bool win32k, RunResult &result,
+                              std::uint64_t memory_sequence = 0);
     ~SecurityTraceSubscription();
     SecurityTraceSubscription(const SecurityTraceSubscription &) = delete;
     SecurityTraceSubscription &operator=(const SecurityTraceSubscription &) = delete;
@@ -158,8 +159,6 @@ class SecurityTraceSubscription {
 void shutdown_security_trace();
 
 enum class MemoryCounter { Mitigation, MitigationTdh, Registry, RegistryTdh, FileStart, FileEnd, FileTdh, General, GeneralTdh, Count };
-std::uint64_t memory_run();
 void memory_counter(MemoryCounter counter);
-void memory_snapshot(std::uint64_t run, const char *phase);
 } // namespace sandbox::detail
 #endif

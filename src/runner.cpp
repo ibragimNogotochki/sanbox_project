@@ -42,6 +42,9 @@ class LocalRunner final : public ISandboxRunner {
         result.stderr_stream.ref = "runs/" + result.run_id + "/stderr.txt";
         auto started = detail::Clock::now();
         std::shared_ptr<std::atomic<bool>> token;
+#ifdef _WIN32
+        std::uint64_t memory_sequence = 0;
+#endif
         try {
             detail::validate_request(request);
             auto profile = detail::resolve_profile(request, profiles_);
@@ -83,8 +86,16 @@ class LocalRunner final : public ISandboxRunner {
                 ctx.cancelled = token.get();
                 ctx.log = [this](const std::string &message) { log(message); };
                 log("START run=" + result.run_id + " profile=" + profile.name);
+#ifdef _WIN32
+                ctx.memory_sequence = detail::memory_run();
+                memory_sequence = ctx.memory_sequence;
+                detail::memory_snapshot(ctx.memory_sequence, "prepare");
+#endif
                 detail::prepare_run_directory(ctx.run_root, config_.identity,
                                               config_.require_identity && !config_.allow_system_token);
+#ifdef _WIN32
+                detail::memory_snapshot(ctx.memory_sequence, "prepared");
+#endif
                 try {
                     if (token->load())
                         result.reason = Reason::Cancelled;
@@ -121,7 +132,13 @@ class LocalRunner final : public ISandboxRunner {
                     result.warnings.push_back(std::string("output artifact could not be written: ") + e.what());
                 }
                 try {
+#ifdef _WIN32
+                    detail::memory_snapshot(ctx.memory_sequence, "cleanup");
+#endif
                     detail::cleanup_run_directory(ctx.run_root);
+#ifdef _WIN32
+                    detail::memory_snapshot(ctx.memory_sequence, "cleaned");
+#endif
                 } catch (const std::exception &e) {
                     result.reason = Reason::InternalError;
                     result.error = e.what();
@@ -167,6 +184,9 @@ class LocalRunner final : public ISandboxRunner {
             " exit=" + std::to_string(result.exit_code));
         if (result.reason == Reason::InternalError)
             log("ERROR run=" + result.run_id + " " + result.error);
+#ifdef _WIN32
+        detail::memory_snapshot(memory_sequence, "logged");
+#endif
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (token && active_.count(result.run_id) && active_[result.run_id] == token)
@@ -184,6 +204,9 @@ class LocalRunner final : public ISandboxRunner {
                     retained += size;
             }
         }
+#ifdef _WIN32
+        detail::memory_snapshot(memory_sequence, "finished");
+#endif
         return result;
     }
     bool cancel(const std::string &run_id) override {

@@ -130,8 +130,9 @@ class Impersonation {
 };
 class IdentitySession {
   public:
-    explicit IdentitySession(const std::string &identity) : user_(wide_from_utf8(identity)) {
+    explicit IdentitySession(const std::string &identity, std::uint64_t memory_sequence = 0) : user_(wide_from_utf8(identity)) {
         token_ = identity_logon(identity);
+        memory_snapshot(memory_sequence, "state-logon");
         enable_privilege(SE_BACKUP_NAME);
         enable_privilege(SE_RESTORE_NAME);
         enable_privilege(SE_IMPERSONATE_NAME);
@@ -141,6 +142,7 @@ class IdentitySession {
         if (!LoadUserProfileW(token_.get(), &profile_))
             win_check(false, "LoadUserProfile sandbox identity");
         loaded_ = true;
+        memory_snapshot(memory_sequence, "state-profile");
     }
     ~IdentitySession() {
         if (loaded_) {
@@ -318,8 +320,8 @@ void verify_appcontainer(HANDLE token, const std::string &package) {
 }
 
 struct RunState::Impl {
-    Impl(const RunnerConfig &config, const std::string &run_id) : identity(config.identity), id(run_id), name(package_name(run_id)),
-        marker(state_marker(config.identity, run_id)), sid(run_package_sid(run_id)), bytes(sid_bytes(sid)) {}
+    Impl(const RunnerConfig &config, const std::string &run_id, std::uint64_t sequence) : identity(config.identity), id(run_id), name(package_name(run_id)),
+        marker(state_marker(config.identity, run_id)), sid(run_package_sid(run_id)), bytes(sid_bytes(sid)), memory_sequence(sequence) {}
     void initialize() {
         if (identity.empty())
             throw Error("Windows run state requires a dedicated identity");
@@ -327,15 +329,19 @@ struct RunState::Impl {
         if (!mutex->owned())
             throw Error("run state is already active for this UUID");
         secure_state_directory(identity);
-        session = std::make_unique<IdentitySession>(identity);
+        memory_snapshot(memory_sequence, "state-mutex");
+        session = std::make_unique<IdentitySession>(identity, memory_sequence);
+        memory_snapshot(memory_sequence, "state-session");
         caller = caller_distinct(identity);
         bool stale = marker_exists(marker);
         if (stale)
             remove_profiles(*session, name, caller);
         create_marker(marker);
         marked = true;
+        memory_snapshot(memory_sequence, "state-marker");
         session->create(name, sid);
         created = true;
+        memory_snapshot(memory_sequence, "state-package");
         if (caller) {
             // CreateProcessAsUser resolves the AppContainer registration in the caller's user context,
             // even when hToken belongs to the dedicated account. Register the same SID for both users.
@@ -346,6 +352,7 @@ struct RunState::Impl {
             }
             caller_created = true;
         }
+        memory_snapshot(memory_sequence, "state-caller");
     }
     void cleanup() {
         if (!mutex || !mutex->owned())
@@ -385,6 +392,7 @@ struct RunState::Impl {
     std::filesystem::path marker;
     std::string sid;
     std::vector<unsigned char> bytes;
+    std::uint64_t memory_sequence;
     std::unique_ptr<RunMutex> mutex;
     std::unique_ptr<IdentitySession> session;
     bool marked = false;
@@ -392,8 +400,8 @@ struct RunState::Impl {
     bool caller = false;
     bool caller_created = false;
 };
-RunState::RunState(const RunnerConfig &config, const std::string &run_id, RunResult &result)
-    : impl_(std::make_unique<Impl>(config, run_id)), result_(result) {
+RunState::RunState(const RunnerConfig &config, const std::string &run_id, RunResult &result, std::uint64_t memory_sequence)
+    : impl_(std::make_unique<Impl>(config, run_id, memory_sequence)), result_(result) {
     if (!config.require_identity || config.allow_system_token)
         throw Error("Windows run state requires a dedicated identity; SYSTEM-token fallback is disabled");
     try {

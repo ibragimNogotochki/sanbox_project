@@ -343,6 +343,7 @@ struct RunTrace {
     Profile profile;
     bool win32k = false;
     std::uint64_t started = 0;
+    std::uint64_t memory_sequence = 0;
     bool closing = false;
     bool loss_baseline = false;
     std::uint64_t lost_start = 0, buffers_lost_start = 0;
@@ -463,13 +464,16 @@ class Trace {
                 std::lock_guard<std::mutex> lock(control_mutex_);
                 (void)FlushTraceW(session_, nullptr, &properties_.properties);
             }
+            memory_snapshot(state->memory_sequence, "trace-flush");
             // FlushTrace queues delivery; give the consumer a bounded interval to process it.
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            memory_snapshot(state->memory_sequence, "trace-delivery");
         }
         auto process_error = process_error_.load();
         if (process_error)
             add_warning(result, warning("security audit consumer", process_error));
         auto loss = loss_counts();
+        memory_snapshot(state->memory_sequence, "trace-loss");
         if (loss.events > state->lost_start)
             add_warning(result, "ETW security audit lost " + std::to_string(loss.events - state->lost_start) +
                                     " event(s); some attempts may be missing");
@@ -491,6 +495,7 @@ class Trace {
                     ++it;
             }
         }
+        memory_snapshot(state->memory_sequence, "trace-cleared");
         std::lock_guard<std::mutex> lock(state->mutex);
         state->closing = true;
         for (const auto &event : state->events.security_events)
@@ -887,11 +892,13 @@ struct SecurityTraceSubscription::Impl {
     std::shared_ptr<RunTrace> state;
     RunResult *result = nullptr;
 };
-SecurityTraceSubscription::SecurityTraceSubscription(DWORD pid, const Profile &profile, bool win32k, RunResult &result) {
+SecurityTraceSubscription::SecurityTraceSubscription(DWORD pid, const Profile &profile, bool win32k, RunResult &result,
+                                                       std::uint64_t memory_sequence) {
     try {
         impl_ = std::make_unique<Impl>();
         impl_->trace = get_trace();
         impl_->state = std::make_shared<RunTrace>();
+        impl_->state->memory_sequence = memory_sequence;
         impl_->state->profile = profile;
         impl_->state->win32k = win32k;
         impl_->state->started = now_ms();

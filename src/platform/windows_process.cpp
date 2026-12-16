@@ -624,9 +624,10 @@ void map_exit(RunResult &result, DWORD code, DWORD pid) {
 
 void launch_native(const LaunchContext &context, RunResult &result) {
     struct MemoryScope {
-        std::uint64_t run = memory_run();
+        std::uint64_t run;
+        explicit MemoryScope(std::uint64_t sequence) : run(sequence) {}
         ~MemoryScope() { memory_snapshot(run, "end"); }
-    } memory_scope;
+    } memory_scope(context.memory_sequence);
     struct PhaseGuard {
         std::uint64_t run;
         const char *phase;
@@ -639,7 +640,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     result.stdout_stream.ref = "runs/" + context.run_id + "/stdout.txt";
     result.stderr_stream.ref = "runs/" + context.run_id + "/stderr.txt";
     auto start = Clock::now();
-    RunState state(context.config, context.run_id, result);
+    RunState state(context.config, context.run_id, result, memory_scope.run);
     memory_snapshot(memory_scope.run, "state");
     PhaseGuard state_cleanup{memory_scope.run, "state-cleanup"};
     NetworkPolicy network(context.run_id, state.package_sid(), result);
@@ -787,7 +788,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
     auto trace_profile = context.profile;
     trace_profile.child_policy = child_attribute;
     PhaseGuard trace_finished{memory_scope.run, "trace-finished"};
-    SecurityTraceSubscription trace(pi.dwProcessId, trace_profile, win32k, result);
+    SecurityTraceSubscription trace(pi.dwProcessId, trace_profile, win32k, result, memory_scope.run);
     memory_snapshot(memory_scope.run, "trace");
     input.read.reset();
     output.write.reset();
