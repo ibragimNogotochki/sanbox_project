@@ -189,13 +189,15 @@ CMake: `find_package(SandboxRunner CONFIG REQUIRED)` и `target_link_libraries(a
 .\scripts\windows-acceptance.ps1 -BuildDir .\build -Setup -ConfirmDisposableVM
 ```
 
-Отдельные атакующие EXE (файлы, реестр, процессы, привилегии, вывод, CPU и динамический код) можно запустить из VM:
+Отдельные атакующие EXE (файлы, реестр, процессы, привилегии, вывод, CPU, динамический код, AppContainer-состояние, loopback/WFP и события безопасности) можно запустить из VM:
 
 ```powershell
 .\scripts\run-attack-demos.ps1 -BuildDir .\build -ConfirmDisposableVM
+# Только новые демонстрации; state требует администратора для наблюдения с хоста
+.\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases state,network,events -ConfirmDisposableVM
 ```
 
-Подробности и лабораторный `dynamic`: [модель угроз](docs/threat-model.md#attack-demos).
+`state` сравнивает разные UUID/SID и одновременно пытается прочитать маркеры другого AppContainer; `network` независимо проверяет host-side IPv4/IPv6 TCP/UDP loopback и bind/listen; `events` проверяет `security_events` и `inspect` (ETW — best-effort). Подробности и лабораторный `dynamic`: [модель угроз](docs/threat-model.md#attack-demos).
 
 `--setup`/`--install`/`--start` можно заменить командами `sandboxctl setup|install|start`. Для удаления службы: `SandboxService.exe --stop`, затем `SandboxService.exe --uninstall`. Учётка и DPAPI-секрет не удаляются автоматически; удаляйте их вручную только если уверены, что они принадлежат этой установке.
 

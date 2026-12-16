@@ -124,8 +124,15 @@ jobs:
         if: failure()
         shell: pwsh
         run: ./scripts/report-build-errors.ps1 build.log
-      - name: Unit, GUI resource and safe tests
+      - name: Unit, GUI resource and standalone attack guards
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Verify new standalone attack demos
+        shell: pwsh
+        run: |
+          foreach ($name in @('attack_state.exe', 'attack_network.exe', 'attack_events.exe')) {
+            $path = Join-Path 'build/Release' $name
+            if (-not (Test-Path -LiteralPath $path)) { throw "$name was not built" }
+          }
       - name: Windows acceptance (disposable hosted VM)
         shell: pwsh
         run: |

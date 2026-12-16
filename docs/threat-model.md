@@ -61,7 +61,7 @@
 <a id="attack-demos" name="attack-demos"></a>
 ## Отдельные атакующие программы (только VM)
 
-В дополнение к `sandbox_attacks.exe A1..A20` проект собирает отдельные Windows EXE. Они предназначены для демонстрации закрываемых векторов и не являются вредоносными программами: не используют сеть, не устанавливают persistence, не читают содержимое чужой памяти и не завершают чужие процессы. Запускайте их **только через SandboxRunner в одноразовой VM со снапшотом**. Без `SANDBOX_RUN_ID` они отказываются выполнять сценарий (код `97`); `--help` безопасен и работает вне службы. Это защитный предохранитель, не граница безопасности: переменную окружения можно подделать, поэтому VM всё равно обязательна.
+В дополнение к `sandbox_attacks.exe A1..A20` проект собирает отдельные Windows EXE. Они предназначены для демонстрации закрываемых векторов и не являются вредоносными программами: не обращаются к внешним адресам, не устанавливают persistence, не читают содержимое чужой памяти и не завершают чужие процессы. Сетевой демонстратор использует только `127.0.0.1`/`::1`; маркеры состояния находятся только в текущем AppContainer и удаляются вместе с запуском. Запускайте их **только через SandboxRunner в одноразовой VM со снапшотом**. Без корректного `SANDBOX_RUN_ID` (UUIDv4, нижний регистр) они отказываются выполнять сценарий (код `97`); `--help` безопасен и работает вне службы. Это защитный предохранитель, не граница безопасности: переменную окружения можно подделать, поэтому VM всё равно обязательна.
 
 | EXE | Сценарий | Ожидаемое поведение |
 |---|---|---|
@@ -73,6 +73,9 @@
 | `attack_output.exe` | A13: ограниченный флуд stdout — 4 МиБ + 64 КиБ. | `output_limit`; с `--max-output-bytes 65536` stdout помечается `truncated`. |
 | `attack_cpu.exe` | A6: ограниченный 60-секундный CPU-цикл. | `timeout` или `cpu_limit`; для быстрой демонстрации задайте `--timeout-ms 3000`. |
 | `attack_dynamic.exe` | A8: проверить политику `strict`, затем попытаться выделить RWX-память и выполнить один `RET`. | Только лабораторный `strict` с `microsoft_only=false`: отказ выделения (`5`/`87`, payload `0`) либо аварийное завершение при исполнении (`3221225477`/`3221227012`). В `jit-friendly` программа возвращает `98`, потому что политика не включена. |
+| `attack_state.exe` | Проверить AppContainer/Low IL/отсутствие capabilities и SID текущего UUID; записать маркеры в `work`, `tmp`, `profile`, папку package и приватный реестр; в другом запуске проверить их отсутствие и отказ при чтении чужих `work/tmp/profile/package`. | `--seed MARKER` возвращает `0` и `status=written`; `--check MARKER` в новом запуске возвращает `0` и `status=clean`. Для одновременного доступа: `--check MARKER --other-run UUID [--package-path PATH]`; `status=blocked` для чужих маркеров. `--hold-ms 1000..60000` удерживает seed для наблюдения, без persistence; для удержания свыше 30 секунд используйте `debug` (лимит 60 секунд). |
+| `attack_network.exe` | Только loopback: IPv4/IPv6 TCP `connect`, UDP `sendto`, UDP `bind` и TCP `listen` (после безопасного bind на loopback). По умолчанию проверяет bind/listen для обеих семей. | `status=blocked` и payload `0`. Для TCP/UDP укажите `--tcp 4|6 PORT` или `--udp 4|6 PORT`; скрипт сначала подтверждает listener на хосте. UDP `status=sent code=0` сам по себе не означает доставку: скрипт независимо проверяет, что датаграмма не дошла. `10022` допускается только для UDP `sendto`. |
+| `attack_events.exe` | Запросить чтение защищённого `HKLM\SAM\SAM`, затем попытаться создать один suspended `cmd.exe`; `--registry-only` завершает сценарий после отказа реестра. | `spawn_attempt` в `jit-friendly`; `security_events` содержит Job Object (`blocked`/`observed`) либо эвристику `process_exit` (`reported`, код `1816`). `--registry-only` возвращает `0` при отказе реестра; ETW-событие `access_denied` возможно, но не гарантируется. |
 
 ### Сборка и запуск
 
@@ -88,7 +91,7 @@ cmake --build build --config Release
 
 По умолчанию `SANDBOX_BUILD_ATTACK_DEMOS=ON`; чтобы отключить сборку отдельных EXE, задайте `-DSANDBOX_BUILD_ATTACK_DEMOS=OFF`. В Ninja файлы находятся в `build`, в Visual Studio — в `build\Release`.
 
-Автоматический запуск безопасных демонстраций (кроме `dynamic`) в VM, от администратора для копирования в whitelist:
+Автоматический запуск безопасных демонстраций (кроме условного `dynamic`) в VM, от администратора для копирования в whitelist и наблюдения за удерживаемым состоянием:
 
 ```powershell
 .\scripts\run-attack-demos.ps1 -BuildDir .\build -ConfirmDisposableVM
@@ -98,6 +101,7 @@ cmake --build build --config Release
 
 ```powershell
 .\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases fs-write,registry,child -ConfirmDisposableVM
+.\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases state,network,events -ConfirmDisposableVM
 .\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases process -SkipCopy -ConfirmDisposableVM
 ```
 
@@ -115,7 +119,15 @@ Copy-Item .\build\Release\attack_*.exe $payloads -Force
 & $cli --json run --profile jit-friendly --exe "$payloads\attack_privilege.exe"
 & $cli --json run --profile jit-friendly --max-output-bytes 65536 --exe "$payloads\attack_output.exe"
 & $cli --json run --profile jit-friendly --timeout-ms 3000 --exe "$payloads\attack_cpu.exe"
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_state.exe" --arg --seed --arg demo-manual
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_state.exe" --arg --check --arg demo-manual
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_network.exe" --arg --bind --arg 4
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_network.exe" --arg --listen --arg 6
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_events.exe" --arg --registry-only
+& $cli --json run --profile jit-friendly --exe "$payloads\attack_events.exe"
 ```
+
+`state` в автоматическом скрипте выполняет два последовательных запуска, затем удерживает третий, проверяет его маркеры с хоста и пытается прочитать их из четвёртого AppContainer. Путь package передаётся только для UUID другого запуска и проверяется payload; чужой файл при неожиданном доступе лишь открывается/закрывается, содержимое не читается. После отмены скрипт проверяет удаление каталога запуска и папки package. Для TCP/UDP автоматический `network` сначала сам открывает host-side listener и проверяет его доступность, затем проверяет отказ/недоставку из payload; IPv6 loopback должен быть включён на хосте. `events` проверяет и историю `sandboxctl inspect <UUID>`; для наблюдения в GUI откройте результат запуска и панель «Попытки запрещённых действий». Для журнала: `Select-String 'SECURITY run=' C:\ProgramData\Sandbox\sandbox.log`.
 
 `dynamic` по умолчанию не запускается скриптом: unsigned EXE может быть отклонён самим `strict` до входа в `main`. Только в одноразовой лабораторной VM администратор может явно установить `microsoft_only=false` в `strict`, оставить `dynamic_code=false`, перезапустить службу и выполнить:
 
@@ -123,4 +135,4 @@ Copy-Item .\build\Release\attack_*.exe $payloads -Force
 .\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases dynamic -ConfirmDisposableVM
 ```
 
-Коды `97` (вне SandboxRunner), `98` (не выполнено предварительное условие, например политика динамического кода выключена) и `99` (неожиданный результат) не означают успешную блокировку. Для обычных отказов смотрите stdout `case=... status=blocked` и код Windows; для ресурсов — `termination_reason` контроллера. ETW остаётся best-effort: отсутствие события в GUI не отменяет подтверждённый отказ Windows или `spawn_attempt` от Job/кода `1816`.
+Коды `97` (вне SandboxRunner/некорректный UUID), `98` (не выполнено предварительное условие, например политика динамического кода выключена или отсутствует AppContainer) и `99` (неожиданный результат) не означают успешную блокировку. Для обычных отказов смотрите stdout `case=... status=blocked` и код Windows; для ресурсов — `termination_reason` контроллера. `security_events` не формируется из stdout: `job_object` подтверждает наблюдение Job, `process_exit` — эвристика `1816`, а ETW остаётся best-effort. Отсутствие ETW-события не отменяет подтверждённый отказ Windows или `spawn_attempt` от Job/кода `1816`.

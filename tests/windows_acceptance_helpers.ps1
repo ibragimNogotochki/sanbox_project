@@ -33,6 +33,29 @@ $bad = @($invalidAst.FindAll({ param($node)
 }, $true))
 if ($parseErrors.Count -or $bad.Count -ne 1) { throw 'PowerShell AST regression did not detect -or being consumed as a Test-Path parameter.' }
 
+$attackPath = Join-Path $scripts 'run-attack-demos.ps1'
+$attackSource = Get-Content -LiteralPath $attackPath -Raw
+if ($attackSource -notmatch 'ValidateSet\([^\r\n]*''state''[^\r\n]*''network''[^\r\n]*''events''' -or
+    $attackSource -notmatch 'if \(-not \$Cases\.Count\) \{ \$Cases = @\([^\r\n]*''state'', ''network'', ''events''\)') {
+    throw 'State, network and events must be selectable and enabled by default in the attack runner.'
+}
+$attackAst = [System.Management.Automation.Language.Parser]::ParseFile($attackPath, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+foreach ($name in @('Get-AttackOutput', 'Get-AttackField', 'Assert-AttackRun', 'Invoke-StateDemo', 'Invoke-NetworkDemo')) {
+    $function = $attackAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+    if ($null -eq $function) { throw "$name was not found in run-attack-demos.ps1" }
+    if ($name -in @('Get-AttackOutput', 'Get-AttackField', 'Assert-AttackRun')) { Invoke-Expression $function.Extent.Text }
+}
+$demoText = "case=state operation=identity status=verified package=S-1-15-2-123`ncase=state operation=package-path status=verified path=C:\Users\Test User\AppData\Local\Packages\SandboxRunner-demo"
+$demoResult = [pscustomobject]@{ run_id = 'demo-run'; termination_reason = 'exit'; exit_code = 0; stdout = [pscustomobject]@{ data = $demoText }; stderr = [pscustomobject]@{ data = '' } }
+$demoCall = [pscustomobject]@{ ExitCode = 0; Output = $demoText; Result = $demoResult }
+$checked = Assert-AttackRun -Call $demoCall -Name 'mock state' -Exit 0 -Markers @('operation=identity status=verified')
+if ($checked.run_id -ne $demoResult.run_id -or (Get-AttackField $demoText 'package') -ne 'S-1-15-2-123' -or
+    (Get-AttackField $demoText 'path') -ne 'C:\Users\Test User\AppData\Local\Packages\SandboxRunner-demo') { throw 'Attack output/field parsing failed.' }
+try { Assert-AttackRun -Call $demoCall -Name 'mock state' -Exit 1 | Out-Null; throw 'Attack assertion unexpectedly accepted a wrong exit.' } catch {
+    if ($_.Exception.Message -notmatch 'unexpected payload exit') { throw }
+}
+
 $scriptPath = Join-Path $scripts 'windows-acceptance.ps1'
 $tokens = $null
 $parseErrors = $null

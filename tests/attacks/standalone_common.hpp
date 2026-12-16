@@ -32,14 +32,55 @@ inline bool help_requested(int argc, char **argv) {
     return false;
 }
 
+inline bool valid_uuid(const std::string &id) {
+    if (id.size() != 36)
+        return false;
+    for (std::size_t index = 0; index < id.size(); ++index) {
+        if (index == 8 || index == 13 || index == 18 || index == 23) {
+            if (id[index] != '-')
+                return false;
+        } else if (!((id[index] >= '0' && id[index] <= '9') || (id[index] >= 'a' && id[index] <= 'f')))
+            return false;
+    }
+    return id[14] == '4' && (id[19] == '8' || id[19] == '9' || id[19] == 'a' || id[19] == 'b');
+}
+
+inline std::string run_id() {
+    char id[64]{};
+    auto length = GetEnvironmentVariableA("SANDBOX_RUN_ID", id, 64);
+    if (length != 36 || !valid_uuid(id))
+        return {};
+    return id;
+}
+
 inline bool require_sandbox() {
-    wchar_t id[64]{};
-    auto length = GetEnvironmentVariableW(L"SANDBOX_RUN_ID", id, 64);
-    if (length == 36 && id[8] == L'-' && id[13] == L'-' && id[18] == L'-' && id[23] == L'-')
+    if (!run_id().empty())
         return true;
     std::fputs("refused: run through SandboxRunner in a disposable Windows VM; SANDBOX_RUN_ID is missing or invalid\n",
                stderr);
     return false;
+}
+
+inline std::wstring wide_ascii(const std::string &value) {
+    std::wstring result;
+    result.reserve(value.size());
+    for (char ch : value)
+        result.push_back(static_cast<wchar_t>(static_cast<unsigned char>(ch)));
+    return result;
+}
+
+inline std::string utf8(const std::wstring &value) {
+    if (value.empty())
+        return {};
+    auto size =
+        WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (!size)
+        return {};
+    std::string result(static_cast<std::size_t>(size), '\0');
+    if (!WideCharToMultiByte(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(), size, nullptr,
+                             nullptr))
+        return {};
+    return result;
 }
 
 inline void report(const char *name, const char *operation, const char *status, DWORD code) {

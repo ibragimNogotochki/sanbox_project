@@ -97,6 +97,9 @@ set(SANDBOX_ATTACK_DEMOS
   attack_output
   attack_cpu
   attack_dynamic
+  attack_state
+  attack_network
+  attack_events
 )
 if(WIN32 AND SANDBOX_BUILD_ATTACK_DEMOS)
   foreach(demo IN LISTS SANDBOX_ATTACK_DEMOS)
@@ -110,6 +113,8 @@ if(WIN32 AND SANDBOX_BUILD_ATTACK_DEMOS)
       target_compile_options(${demo} PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()
   endforeach()
+  target_link_libraries(attack_state PRIVATE userenv ole32 shell32)
+  target_link_libraries(attack_network PRIVATE ws2_32)
 endif()
 
 if(SANDBOX_BUILD_TESTS)

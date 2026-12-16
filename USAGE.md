@@ -439,13 +439,14 @@ ctest --test-dir build -C Release --output-on-failure
 
 По умолчанию проверяется отдельная стандартная учётная запись: без группы доступ запрещён, после добавления — GUI и запуск `cmd.exe /c exit 42` работают. Скрипт создаёт и удаляет временную учётную запись. Для отдельного smoke можно вызвать `windows-smoke.ps1 -StrictOnly` или `-Attacks`. A8/A9 имеют отдельные требования к лабораторной конфигурации/подписанному host; см. [Windows-приёмку](docs/windows-acceptance.md) и [матрицу атак](tests/attacks/expectations.json).
 
-Для отдельных атакующих программ (файлы, реестр, процессы, привилегии, вывод, CPU и динамический код) используйте:
+Для отдельных атакующих программ (файлы, реестр, процессы, привилегии, вывод, CPU, динамический код, AppContainer-состояние, loopback/WFP и события безопасности) используйте:
 
 ```powershell
 .\scripts\run-attack-demos.ps1 -BuildDir .\build -ConfirmDisposableVM
+.\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases state,network,events -ConfirmDisposableVM
 ```
 
-Скрипт запускает безопасные демонстрации через службу в одноразовой VM. Подробности, отдельные команды и лабораторный режим `dynamic`: [docs/threat-model.md](docs/threat-model.md#attack-demos).
+Скрипт запускает безопасные демонстрации через службу в одноразовой VM. `state` требует администратора для наблюдения с хоста; `network` проверяет TCP/UDP на IPv4/IPv6 loopback и bind/listen; `events` показывает Job/1816 и проверяет историю `inspect`, ETW остаётся best-effort. Подробности, отдельные команды и лабораторный режим `dynamic`: [docs/threat-model.md](docs/threat-model.md#attack-demos).
 
 Опциональные скрипты:
 

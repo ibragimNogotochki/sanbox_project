@@ -330,6 +330,7 @@ GUI ограничивает предварительный просмотр std
 - [tests/gui_client.cpp](tests/gui_client.cpp) — стандартная учётная запись: отказ без группы, после добавления — pipe, открытие диалогов, явный UUID, буквальные аргументы, реальный GUI-запуск, inspect/cancel по UUID и cleanup.
 - [scripts/windows-smoke.ps1](scripts/windows-smoke.ps1) — Windows-служба и интеграционные payload в одноразовой VM; `-RequireClientSmoke` требует проверку стандартного пользователя.
 - [tests/attacks/expectations.json](tests/attacks/expectations.json) — матрица A1–A20; A8/A9 требуют специальных лабораторных условий.
+- [scripts/run-attack-demos.ps1](scripts/run-attack-demos.ps1) — отдельные VM-демонстрации, включая AppContainer-состояние, loopback/WFP и события безопасности; [описание сценариев](docs/threat-model.md#attack-demos).
 - [scripts/windows-stability.ps1](scripts/windows-stability.ps1) — нагрузка и аварийная остановка службы; выполняется отдельно в VM, не является обычным CTest.
 
 Сборка Windows в Linux или CI не доказывает поведение всех Win32 API на целевой системе. Для таких выводов нужны Windows VM и соответствующие сценарии. См. также [docs/compatibility.md](docs/compatibility.md) и [docs/gui-checklist.md](docs/gui-checklist.md).
