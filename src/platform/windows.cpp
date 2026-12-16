@@ -77,11 +77,11 @@ struct Overlap {
         value.hEvent = event.get();
     }
 };
-void io_complete(HANDLE handle, Overlap &overlap, DWORD &transferred, DWORD timeout) {
+void io_complete(HANDLE handle, Overlap &overlap, DWORD &transferred, DWORD timeout, const char *operation) {
     auto wait = WaitForSingleObject(overlap.event.get(), timeout);
     if (wait == WAIT_TIMEOUT) {
         CancelIoEx(handle, &overlap.value);
-        throw Error("pipe I/O timed out");
+        throw Error(std::string("pipe I/O timed out (") + operation + ")");
     }
     if (wait != WAIT_OBJECT_0)
         win_check(false, "WaitForSingleObject pipe");
@@ -95,14 +95,14 @@ void read_exact(HANDLE handle, std::string &data, std::size_t length, DWORD time
     while (offset < length) {
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
         if (elapsed >= static_cast<long long>(timeout))
-            throw Error("pipe I/O timed out");
+            throw Error("pipe I/O timed out (read)");
         Overlap overlap;
         DWORD got = 0;
         if (!ReadFile(handle, data.data() + offset, static_cast<DWORD>(length - offset), &got, &overlap.value)) {
             auto code = GetLastError();
             if (code != ERROR_IO_PENDING)
                 throw Error(process_error("ReadFile pipe", code));
-            io_complete(handle, overlap, got, timeout - static_cast<DWORD>(elapsed));
+            io_complete(handle, overlap, got, timeout - static_cast<DWORD>(elapsed), "read");
         }
         offset += got;
         if (!got)
@@ -115,14 +115,14 @@ void write_exact(HANDLE handle, const std::string &data, DWORD timeout) {
     while (offset < data.size()) {
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
         if (elapsed >= static_cast<long long>(timeout))
-            throw Error("pipe I/O timed out");
+            throw Error("pipe I/O timed out (write)");
         Overlap overlap;
         DWORD sent = 0;
         if (!WriteFile(handle, data.data() + offset, static_cast<DWORD>(data.size() - offset), &sent, &overlap.value)) {
             auto code = GetLastError();
             if (code != ERROR_IO_PENDING)
                 throw Error(process_error("WriteFile pipe", code));
-            io_complete(handle, overlap, sent, timeout - static_cast<DWORD>(elapsed));
+            io_complete(handle, overlap, sent, timeout - static_cast<DWORD>(elapsed), "write");
         }
         offset += sent;
         if (!sent)

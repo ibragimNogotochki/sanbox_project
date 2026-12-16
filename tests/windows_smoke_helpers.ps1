@@ -4,9 +4,11 @@ $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-$function = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-SandboxJson' }, $true)
-if ($null -eq $function) { throw 'Invoke-SandboxJson was not found in windows-smoke.ps1' }
-Invoke-Expression $function.Extent.Text
+foreach ($name in @('Invoke-SandboxJson', 'Get-SandboxServiceDiagnostic')) {
+    $function = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+    if ($null -eq $function) { throw "$name was not found in windows-smoke.ps1" }
+    Invoke-Expression $function.Extent.Text
+}
 
 $hostExe = Join-Path $PSHOME 'pwsh.exe'
 if (-not (Test-Path $hostExe)) { $hostExe = Join-Path $PSHOME 'pwsh' }
@@ -46,4 +48,22 @@ if ($attackSource -notmatch 'L"SAM\\\\SAM"' -or $standaloneSource -notmatch 'L"S
 }
 $stabilitySource = Get-Content (Join-Path $PSScriptRoot '..\scripts\windows-stability.ps1') -Raw
 if ($stabilitySource -match '\$pid\b') { throw 'Stability must not assign or use the read-only automatic $PID variable.' }
+function Get-Process {
+    [CmdletBinding()]
+    param([string]$Name)
+    [pscustomobject]@{ Id = 123; HandleCount = 45; Threads = @(1, 2) }
+}
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('sandbox-smoke-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+try {
+    @('2026-01-01 START run=old', '2026-01-01 MEMORY n=1 phase=old rss=1 private=2 handles=3',
+      '2026-01-01 START run=current', '2026-01-01 MEMORY n=2 phase=state rss=10 private=20 handles=30 memory_error=0',
+      '2026-01-01 MEMORY n=2 phase=trace rss=11 private=21 handles=31 memory_error=0',
+      '2026-01-01 PIPE ERROR: mock timeout') | Set-Content -LiteralPath (Join-Path $fixture 'sandbox.log')
+    $diagnostic = Get-SandboxServiceDiagnostic -Root $fixture
+    if ($diagnostic -notmatch 'service pid=123 handles=45 threads=2' -or $diagnostic -notmatch 'state=10/20/30, trace=11/21/31' -or
+        $diagnostic -notmatch 'PIPE ERROR: mock timeout' -or $diagnostic -match 'old=') {
+        throw "Service diagnostics did not isolate the last run: $diagnostic"
+    }
+} finally { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Host 'Windows smoke helper tests passed.'

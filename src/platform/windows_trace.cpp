@@ -198,6 +198,7 @@ class Payload {
         if (offset_ % boundary)
             offset_ += boundary - offset_ % boundary;
     }
+    bool at_end() const { return offset_ == size_; }
 
   private:
     const unsigned char *data_;
@@ -264,7 +265,9 @@ bool raw_file_create(const EVENT_RECORD &record, std::uint64_t &irp, std::wstrin
     auto version = record.EventHeader.EventDescriptor.Version;
     if (!data.skip(version == 0 ? 2 * size + 12 : size + 16))
         return false;
-    return data.null_string(target);
+    // FileName is the final field. Some kernel builds omit the terminator or report an empty name;
+    // keep the bounded tail instead of invoking TDH for every tracked file open.
+    return data.null_string(target) || !target.empty() || data.at_end();
 }
 bool raw_file_end(const EVENT_RECORD &record, std::uint64_t &irp, std::uint32_t &status) {
     Payload data(record);
@@ -564,11 +567,8 @@ class Trace {
         std::uint64_t irp = 0;
         std::uint32_t status = 0;
         bool has_status = raw_file_end(record, irp, status);
-        if (!irp) {
-            // Unknown raw layouts may still be decoded for a tracked process; never decode unrelated events.
-            if (!find(record.EventHeader.ProcessId) || !property_pointer(record, L"Irp", irp))
-                return;
-        }
+        if (!irp)
+            return; // The v0 manifest starts with IRP; an absent IRP cannot be correlated safely.
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!files_.count(irp))

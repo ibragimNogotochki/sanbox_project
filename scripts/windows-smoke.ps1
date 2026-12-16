@@ -44,6 +44,32 @@ function Write-SecurityDiagnostic {
     param([string]$Message)
     if ($env:GITHUB_ACTIONS) { Write-Host "::notice::$Message" } else { Write-Host $Message }
 }
+function Get-SandboxServiceDiagnostic {
+    param([string]$Root)
+    $details = @()
+    try {
+        $serviceProcess = Get-Process SandboxService -ErrorAction Stop
+        $details += "service pid=$($serviceProcess.Id) handles=$($serviceProcess.HandleCount) threads=$($serviceProcess.Threads.Count)"
+    } catch { $details += "service process unavailable: $($_.Exception.Message)" }
+    $log = Join-Path $Root 'sandbox.log'
+    if (Test-Path -LiteralPath $log) {
+        $tail = @(Get-Content -LiteralPath $log -Tail 40 -ErrorAction SilentlyContinue)
+        $lastStart = -1
+        for ($i = 0; $i -lt $tail.Count; $i++) {
+            if ($tail[$i] -match ' START run=') { $lastStart = $i }
+        }
+        $phases = @()
+        for ($i = [Math]::Max(0, $lastStart); $i -lt $tail.Count; $i++) {
+            if ($tail[$i] -match 'MEMORY n=(\d+) phase=([a-z-]+) rss=(\d+) private=(\d+) handles=(\d+)') {
+                $phases += "$($Matches[2])=$($Matches[3])/$($Matches[4])/$($Matches[5])"
+            } elseif ($tail[$i] -match ' (END run=|PIPE ERROR:|SERVICE ERROR:|ERROR run=)(.*)$') {
+                $details += ($Matches[1] + $Matches[2])
+            }
+        }
+        if ($phases.Count) { $details += ('service phases (rss/private/handles): ' + ($phases -join ', ')) }
+    }
+    return ($details -join ' | ')
+}
 function Invoke-SandboxClientProbe {
     param([string]$Executable, [string]$Directory, [string]$Mode, [pscredential]$Credential)
     $output = Join-Path $Directory ($Mode + '.out')
@@ -150,9 +176,21 @@ if (-not $ready) {
 }
 $profiles = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'profiles')
 if ($profiles.ExitCode -ne 0) { throw "profiles failed (CLI exit $($profiles.ExitCode)): $($profiles.Output)" }
-$strict = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'run', '--profile', 'strict', '--exe', 'cmd.exe', '--arg', '/c', '--arg', 'exit', '--arg', '42')
-if ($strict.ExitCode -ne 42 -or $null -eq $strict.Result -or $strict.Result.exit_code -ne 42 -or $strict.Result.termination_reason -ne 'exit') {
-    throw "strict cmd.exe exit 42 failed (CLI exit $($strict.ExitCode)): $($strict.Output)"
+$memoryMarker = Join-Path $root 'memory-diagnostics.enabled'
+$probeMarker = $false
+try {
+    if ($env:SANDBOX_MEMORY_DIAGNOSTICS -eq '1' -and -not (Test-Path -LiteralPath $memoryMarker)) {
+        New-Item -ItemType File -Force -Path $memoryMarker | Out-Null
+        $probeMarker = $true
+    }
+    $strict = Invoke-SandboxJson -Executable $cli -Arguments @('--json', 'run', '--profile', 'strict', '--exe', 'cmd.exe', '--arg', '/c', '--arg', 'exit', '--arg', '42')
+    if ($strict.ExitCode -ne 42 -or $null -eq $strict.Result -or $strict.Result.exit_code -ne 42 -or $strict.Result.termination_reason -ne 'exit') {
+        $details = Get-SandboxServiceDiagnostic -Root $root
+        if ($details) { $details = "; $details" }
+        throw "strict cmd.exe exit 42 failed (CLI exit $($strict.ExitCode)): $($strict.Output)$details"
+    }
+} finally {
+    if ($probeMarker) { Remove-Item -LiteralPath $memoryMarker -Force -ErrorAction SilentlyContinue }
 }
 if ($StrictOnly) { Write-Host 'Windows strict smoke check completed.'; return }
 Test-SandboxStandardUser -BuildDirectory $BuildDir -Required $RequireClientSmoke
