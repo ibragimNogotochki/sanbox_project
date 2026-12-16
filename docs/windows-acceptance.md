@@ -19,7 +19,7 @@ cmake --build build --config Release
 1. `windows-smoke.ps1`: служба, `strict` `cmd.exe /c exit 42`, профили, GUI/клиентская группа, security events, интеграционные тесты и доступные A1–A20. Код `42` ожидается: скрипт отключает PowerShell native-exit preference при захвате и проверяет CLI `42`, JSON `exit_code=42` и `termination_reason=exit`. CLI `125` означает `internal_error`, а не успешный `cmd.exe`. A12 проверяет отказ `5` при открытии защищённого `HKLM\SAM\SAM`, не просто доступность верхнего ключа `HKLM\SAM`; код payload `99` означает неожиданное поведение.
 2. `windows-isolation.ps1`: AppContainer-токен, состояние между запусками и одновременно, IPv4/IPv6 TCP/UDP, bind/listen, WFP-объекты и их удаление, один аварийный останов службы.
 3. `run-attack-demos.ps1`: восемь классических безопасных атакующих EXE (кроме условного `dynamic`).
-4. `windows-stability.ps1`: 500 запусков, 200 аварий службы, 0 процессов sandbox-учётки/каталогов/маркеров/WFP-объектов, рост RSS/handles не более 5% от прогретого базового состояния.
+4. `windows-stability.ps1`: свежий запуск службы перед замером, 500 запусков, 200 аварий службы, 0 процессов sandbox-учётки/каталогов/маркеров/WFP-объектов, рост RSS/handles не более 5% от прогретого базового состояния.
 5. `run-attack-demos.ps1`: новые отдельные EXE `state` (разные UUID/SID, одновременный cross-run доступ и отмена), `network` (IPv4/IPv6 host loopback TCP/UDP и bind/listen) и `events` (Job/1816, история `inspect`, ETW best-effort). Они запускаются после стабильности; самостоятельный runner по умолчанию по-прежнему выполняет все 11 сценариев, кроме условного `dynamic`.
 
 Артефакты находятся в `artifacts/` (игнорируется Git):

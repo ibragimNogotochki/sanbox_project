@@ -5,7 +5,8 @@ param(
     [int]$Crashes = 200,
     [string]$ReportPath = (Join-Path $PSScriptRoot '..\artifacts\windows-stability.json'),
     [switch]$ConfirmDisposableVM,
-    [switch]$CrashService
+    [switch]$CrashService,
+    [switch]$RestartService
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ConfirmDisposableVM) { throw 'This script is VM-only. Create a snapshot, then pass -ConfirmDisposableVM.' }
@@ -57,7 +58,7 @@ function Write-Report {
 }
 function Get-Usage {
     $process = Get-Process SandboxService -ErrorAction Stop
-    [ordered]@{ pid = $process.Id; rss = $process.WorkingSet64; private_bytes = $process.PrivateMemorySize64; handles = $process.HandleCount }
+    [ordered]@{ pid = $process.Id; rss = $process.WorkingSet64; private_bytes = $process.PrivateMemorySize64; handles = $process.HandleCount; threads = $process.Threads.Count; virtual_bytes = $process.VirtualMemorySize64 }
 }
 function Get-IdentityProcesses {
     @(Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object {
@@ -136,9 +137,14 @@ if (Test-Path $configPath) {
 }
 $payloadRoot = Join-Path $root 'payloads'
 $target = Join-Path $payloadRoot 'sandbox_payload.exe'
-$report = [ordered]@{ started_utc = [DateTime]::UtcNow.ToString('o'); requested_runs = $Runs; requested_crashes = $Crashes; completed_runs = 0; completed_crashes = 0; crash_service = [bool]$CrashService; samples = @(); status = 'running' }
+$report = [ordered]@{ started_utc = [DateTime]::UtcNow.ToString('o'); requested_runs = $Runs; requested_crashes = $Crashes; completed_runs = 0; completed_crashes = 0; crash_service = [bool]$CrashService; restart_service = [bool]$RestartService; samples = @(); status = 'running' }
 $job = $null
 try {
+    if ($RestartService) {
+        $running = Get-Service -Name SandboxRunner -ErrorAction SilentlyContinue
+        if ($null -ne $running -and $running.Status -ne 'Stopped') { Stop-Service -Name SandboxRunner -Force -ErrorAction Stop }
+        Restart-Service
+    }
     New-Item -ItemType Directory -Force -Path $payloadRoot | Out-Null
     Copy-Item $payload $target -Force
     if ($CrashService -and -not $probe) { throw 'sandbox_isolation.exe is required to verify WFP cleanup during crash acceptance.' }
@@ -162,6 +168,7 @@ try {
         }
     }
     $report.after_runs = Get-Usage
+    if ($report.after_runs.pid -ne $report.baseline.pid) { throw "SandboxService restarted unexpectedly during the run phase: baseline PID $($report.baseline.pid), after PID $($report.after_runs.pid)." }
     $report.growth = [ordered]@{
         rss_percent = [math]::Round((($report.after_runs.rss - $report.baseline.rss) / [double]$report.baseline.rss) * 100, 2)
         handles_percent = [math]::Round((($report.after_runs.handles - $report.baseline.handles) / [double]$report.baseline.handles) * 100, 2)
@@ -169,7 +176,7 @@ try {
     Write-Host ($report.growth | ConvertTo-Json -Compress)
     if ($report.growth.rss_percent -gt 5 -or $report.growth.handles_percent -gt 5) {
         $samples = ($report.samples | ForEach-Object { "$($_.runs):$($_.rss)/$($_.private_bytes)" }) -join ','
-        throw "RSS/handle growth exceeded 5%: baseline rss=$($report.baseline.rss) private=$($report.baseline.private_bytes) handles=$($report.baseline.handles); after rss=$($report.after_runs.rss) private=$($report.after_runs.private_bytes) handles=$($report.after_runs.handles); growth rss=$($report.growth.rss_percent)% handles=$($report.growth.handles_percent)%; rss/private samples=$samples."
+        throw "RSS/handle growth exceeded 5%: baseline pid=$($report.baseline.pid) rss=$($report.baseline.rss) private=$($report.baseline.private_bytes) handles=$($report.baseline.handles) threads=$($report.baseline.threads); after pid=$($report.after_runs.pid) rss=$($report.after_runs.rss) private=$($report.after_runs.private_bytes) handles=$($report.after_runs.handles) threads=$($report.after_runs.threads); growth rss=$($report.growth.rss_percent)% handles=$($report.growth.handles_percent)%; rss/private samples=$samples."
     }
     if ($CrashService) {
         for ($i = 0; $i -lt $Crashes; $i++) {

@@ -44,6 +44,7 @@ function Get-StageParameters {
             $parameters.Runs = [int]$Options.Runs
             $parameters.Crashes = [int]$Options.Crashes
             $parameters.ReportPath = Join-Path $Options.ArtifactsDir 'windows-stability.json'
+            $parameters.RestartService = $true
             if ($Options.Crashes -gt 0) { $parameters.CrashService = $true }
         }
         default { throw "Unknown acceptance stage: $Name" }
@@ -121,8 +122,7 @@ try {
         if (-not $stabilityPassed) { $script:failed = $true }
     } else { Add-Skipped 'stability' 'Explicitly skipped with -SkipStability.' }
     if (-not $SkipAttacks) {
-        # Keep the state/network/event demonstrations after the memory baseline: the held AppContainer and
-        # concurrent inspect/cancel exercise additional service state that should not warm the stability run.
+        # Keep these scenarios in their own stage so they still run if stability reports a failure.
         $newDemos = Get-StageParameters -Name 'attack-demos-new' -Options $stageOptions
         $newDemosPassed = Invoke-Stage -Name 'attack-demos-new' -Script (Join-Path $PSScriptRoot 'run-attack-demos.ps1') -Parameters $newDemos
         if (-not $newDemosPassed) { $script:failed = $true }

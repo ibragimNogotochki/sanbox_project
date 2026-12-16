@@ -97,12 +97,13 @@ param(
     [switch]$Setup,
     [switch]$RequireClientSmoke,
     [switch]$Attacks,
-    [switch]$CrashService
+    [switch]$CrashService,
+    [switch]$RestartService
 )
 [ordered]@{
     BuildDir = $BuildDir; ReportPath = $ReportPath; Runs = $Runs; Crashes = $Crashes; Cases = @($Cases)
     ConfirmDisposableVM = [bool]$ConfirmDisposableVM; Setup = [bool]$Setup; RequireClientSmoke = [bool]$RequireClientSmoke
-    Attacks = [bool]$Attacks; CrashService = [bool]$CrashService
+    Attacks = [bool]$Attacks; CrashService = [bool]$CrashService; RestartService = [bool]$RestartService
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $env:SANDBOX_ACCEPTANCE_TEST_BOUND -Encoding UTF8
 '@
 Set-Content -LiteralPath $mock -Value $mockContent -Encoding UTF8
@@ -145,7 +146,7 @@ try {
             'isolation' { if (-not $bound.CrashService -or $bound.ReportPath -ne (Join-Path $ArtifactsDir 'windows-isolation.json')) { throw 'Isolation parameters were not forwarded' } }
             'attack-demos' { if (($bound.Cases -join ',') -ne 'fs-write,registry,child,breakaway,process,privilege,output,cpu') { throw 'Classic attack cases were not preserved separately' } }
             'conditional-A8' { if ($bound.Cases.Count -ne 1 -or $bound.Cases[0] -ne 'dynamic') { throw 'Conditional A8 case was not forwarded' } }
-            'stability' { if ($bound.Runs -ne 7 -or $bound.Crashes -ne 2 -or -not $bound.CrashService -or $bound.ReportPath -ne (Join-Path $ArtifactsDir 'windows-stability.json')) { throw 'Stability parameters were not forwarded' } }
+            'stability' { if ($bound.Runs -ne 7 -or $bound.Crashes -ne 2 -or -not $bound.CrashService -or -not $bound.RestartService -or $bound.ReportPath -ne (Join-Path $ArtifactsDir 'windows-stability.json')) { throw 'Stability parameters were not forwarded' } }
             'attack-demos-new' { if (($bound.Cases -join ',') -ne 'state,network,events') { throw 'New attack cases were not forwarded separately' } }
         }
     }
