@@ -887,7 +887,14 @@ class Trace {
 
 std::mutex global_mutex;
 std::shared_ptr<Trace> global_trace;
+bool diagnostic_trace_disabled() {
+    auto root = path_from_utf8(service_data_root());
+    return GetFileAttributesW((root / L"memory-diagnostics.enabled").wstring().c_str()) != INVALID_FILE_ATTRIBUTES &&
+           GetFileAttributesW((root / L"trace-diagnostics.disabled").wstring().c_str()) != INVALID_FILE_ATTRIBUTES;
+}
 std::shared_ptr<Trace> get_trace() {
+    if (diagnostic_trace_disabled())
+        return {};
     std::lock_guard<std::mutex> lock(global_mutex);
     if (!global_trace)
         global_trace = std::make_shared<Trace>();
@@ -905,6 +912,10 @@ SecurityTraceSubscription::SecurityTraceSubscription(DWORD pid, const Profile &p
     try {
         impl_ = std::make_unique<Impl>();
         impl_->trace = get_trace();
+        if (!impl_->trace) {
+            impl_.reset();
+            return;
+        }
         impl_->state = std::make_shared<RunTrace>();
         impl_->state->memory_sequence = memory_sequence;
         impl_->state->profile = profile;

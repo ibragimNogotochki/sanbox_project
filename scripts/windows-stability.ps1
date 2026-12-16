@@ -187,13 +187,19 @@ $payloadRoot = Join-Path $root 'payloads'
 $target = Join-Path $payloadRoot 'sandbox_payload.exe'
 $report = [ordered]@{ started_utc = [DateTime]::UtcNow.ToString('o'); requested_runs = $Runs; requested_crashes = $Crashes; completed_runs = 0; completed_crashes = 0; crash_service = [bool]$CrashService; restart_service = [bool]$RestartService; samples = @(); status = 'running' }
 $memoryDiagnostics = $env:SANDBOX_MEMORY_DIAGNOSTICS -eq '1'
+$traceDisabled = $env:SANDBOX_MEMORY_DIAGNOSTICS_NO_ETW -eq '1' -or $env:SANDBOX_MEMORY_DIAGNOSTICS_NO_ETW -eq 'true'
 $memoryMarker = Join-Path $root 'memory-diagnostics.enabled'
+$traceMarker = Join-Path $root 'trace-diagnostics.disabled'
 $script:memoryReported = $false
 $job = $null
 try {
     if ($memoryDiagnostics) {
         New-Item -ItemType Directory -Force -Path $root | Out-Null
         New-Item -ItemType File -Force -Path $memoryMarker | Out-Null
+        if ($traceDisabled) {
+            New-Item -ItemType File -Force -Path $traceMarker | Out-Null
+            Write-Host '::notice::stability memory diagnosis: ETW disabled only for this stability stage'
+        }
     }
     if ($RestartService) {
         $running = Get-Service -Name SandboxRunner -ErrorAction SilentlyContinue
@@ -296,6 +302,7 @@ try {
         Write-MemoryDiagnostics
         Remove-Item -LiteralPath $memoryMarker -Force -ErrorAction SilentlyContinue
     }
+    if ($traceDisabled) { Remove-Item -LiteralPath $traceMarker -Force -ErrorAction SilentlyContinue }
     Write-Report
 }
 Write-Host "Stability checks completed; report: $ReportPath"
