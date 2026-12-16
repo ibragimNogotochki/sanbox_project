@@ -4,6 +4,7 @@
 #include "windows_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cwctype>
 #include <filesystem>
 #include <map>
@@ -35,12 +36,24 @@ std::wstring canonical(const std::wstring &path) {
                             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
     if (file.get() == INVALID_HANDLE_VALUE)
         return {};
-    std::wstring out(32768, L'\0');
-    DWORD n = GetFinalPathNameByHandleW(file.get(), out.data(), static_cast<DWORD>(out.size()),
+    std::array<wchar_t, 512> buffer{};
+    DWORD n = GetFinalPathNameByHandleW(file.get(), buffer.data(), static_cast<DWORD>(buffer.size()),
                                         FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (!n || n >= out.size())
+    if (!n)
         return {};
-    out.resize(n);
+    std::wstring out;
+    if (n < buffer.size())
+        out.assign(buffer.data(), n);
+    else {
+        if (n >= 32768)
+            return {};
+        out.resize(n + 1);
+        auto copied = GetFinalPathNameByHandleW(file.get(), out.data(), static_cast<DWORD>(out.size()),
+                                                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (!copied || copied >= out.size())
+            return {};
+        out.resize(copied);
+    }
     if (out.rfind(L"\\\\?\\", 0) == 0)
         out.erase(0, 4);
     return out;
