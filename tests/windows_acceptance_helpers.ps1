@@ -57,6 +57,11 @@ try { Assert-AttackRun -Call $demoCall -Name 'mock state' -Exit 1 | Out-Null; th
 }
 
 $scriptPath = Join-Path $scripts 'windows-acceptance.ps1'
+$acceptanceSource = Get-Content -LiteralPath $scriptPath -Raw
+$classic = $acceptanceSource.IndexOf("Get-StageParameters -Name 'attack-demos' ")
+$stability = $acceptanceSource.IndexOf("Get-StageParameters -Name 'stability' ")
+$newDemos = $acceptanceSource.IndexOf("Get-StageParameters -Name 'attack-demos-new' ")
+if ($classic -lt 0 -or $stability -le $classic -or $newDemos -le $stability) { throw 'Acceptance must run classic attacks before stability and new demonstrations after stability.' }
 $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors)
@@ -87,7 +92,7 @@ param(
     [string]$ReportPath,
     [int]$Runs,
     [int]$Crashes,
-    [ValidateSet('dynamic')][string[]]$Cases = @(),
+    [ValidateSet('fs-write', 'registry', 'child', 'breakaway', 'process', 'privilege', 'output', 'cpu', 'dynamic', 'state', 'network', 'events')][string[]]$Cases = @(),
     [switch]$ConfirmDisposableVM,
     [switch]$Setup,
     [switch]$RequireClientSmoke,
@@ -120,9 +125,9 @@ try {
     }
     $stageScripts = @{
         smoke = 'windows-smoke.ps1'; isolation = 'windows-isolation.ps1'; 'attack-demos' = 'run-attack-demos.ps1'
-        'conditional-A8' = 'run-attack-demos.ps1'; stability = 'windows-stability.ps1'
+        'conditional-A8' = 'run-attack-demos.ps1'; stability = 'windows-stability.ps1'; 'attack-demos-new' = 'run-attack-demos.ps1'
     }
-    foreach ($stage in @('smoke', 'isolation', 'attack-demos', 'conditional-A8', 'stability')) {
+    foreach ($stage in @('smoke', 'isolation', 'attack-demos', 'conditional-A8', 'stability', 'attack-demos-new')) {
         $parameters = Get-StageParameters -Name $stage -Options $options
         if ($parameters -isnot [hashtable]) { throw "$stage parameters are not a named splatting table" }
         if ($parameters.BuildDir -ne $options.BuildDir -or $parameters.ConfirmDisposableVM -ne $true) { throw "$stage lost common parameters" }
@@ -138,9 +143,10 @@ try {
         switch ($stage) {
             'smoke' { if (-not $bound.Setup -or -not $bound.RequireClientSmoke -or -not $bound.Attacks) { throw 'Smoke switches were not forwarded' } }
             'isolation' { if (-not $bound.CrashService -or $bound.ReportPath -ne (Join-Path $ArtifactsDir 'windows-isolation.json')) { throw 'Isolation parameters were not forwarded' } }
-            'attack-demos' { if ($bound.Cases.Count -ne 0) { throw 'Default attack cases were not preserved' } }
+            'attack-demos' { if (($bound.Cases -join ',') -ne 'fs-write,registry,child,breakaway,process,privilege,output,cpu') { throw 'Classic attack cases were not preserved separately' } }
             'conditional-A8' { if ($bound.Cases.Count -ne 1 -or $bound.Cases[0] -ne 'dynamic') { throw 'Conditional A8 case was not forwarded' } }
             'stability' { if ($bound.Runs -ne 7 -or $bound.Crashes -ne 2 -or -not $bound.CrashService -or $bound.ReportPath -ne (Join-Path $ArtifactsDir 'windows-stability.json')) { throw 'Stability parameters were not forwarded' } }
+            'attack-demos-new' { if (($bound.Cases -join ',') -ne 'state,network,events') { throw 'New attack cases were not forwarded separately' } }
         }
     }
     $options.Setup = $false
@@ -153,7 +159,7 @@ try {
     $stability = Get-StageParameters -Name 'stability' -Options $options
     if ($smoke.ContainsKey('Setup') -or $smoke.ContainsKey('RequireClientSmoke') -or $smoke.ContainsKey('Attacks')) { throw 'Disabled smoke switches were forwarded' }
     if ($isolation.ContainsKey('CrashService') -or $stability.ContainsKey('CrashService')) { throw 'Disabled crash switches were forwarded' }
-    if ($script:reports -ne 5) { throw "Expected five stage reports; got $script:reports" }
+    if ($script:reports -ne 6) { throw "Expected six stage reports; got $script:reports" }
     $noisy = Invoke-Stage -Name 'noisy' -Script $noisyMock
     if ($noisy -isnot [bool] -or -not $noisy) { throw 'Successful stage output leaked into its return value.' }
     $log = Get-Content -LiteralPath (Join-Path $ArtifactsDir 'noisy.log') -Raw
@@ -163,7 +169,7 @@ try {
     if ($report.stages[-1].status -ne 'failed' -or $report.stages[-1].error -ne 'intentional stage failure') { throw 'Stage failure was not recorded.' }
     $log = Get-Content -LiteralPath (Join-Path $ArtifactsDir 'failure.log') -Raw
     if ($log -notmatch 'failing stage host output' -or $log -notmatch 'failing stage success output') { throw 'Failed stage output was not logged.' }
-    if ($script:reports -ne 7) { throw "Expected seven stage reports; got $script:reports" }
+    if ($script:reports -ne 8) { throw "Expected eight stage reports; got $script:reports" }
     Write-Host 'Windows acceptance helper tests passed.'
 } finally {
     if ($null -eq $oldBound) { Remove-Item Env:SANDBOX_ACCEPTANCE_TEST_BOUND -ErrorAction SilentlyContinue }

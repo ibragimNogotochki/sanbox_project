@@ -37,7 +37,8 @@ function Get-StageParameters {
             $parameters.ReportPath = Join-Path $Options.ArtifactsDir 'windows-isolation.json'
             if ($Options.Crashes -gt 0 -and -not $Options.SkipStability) { $parameters.CrashService = $true }
         }
-        'attack-demos' { }
+        'attack-demos' { $parameters.Cases = @('fs-write', 'registry', 'child', 'breakaway', 'process', 'privilege', 'output', 'cpu') }
+        'attack-demos-new' { $parameters.Cases = @('state', 'network', 'events') }
         'conditional-A8' { $parameters.Cases = @('dynamic') }
         'stability' {
             $parameters.Runs = [int]$Options.Runs
@@ -119,6 +120,13 @@ try {
         $stabilityPassed = Invoke-Stage -Name 'stability' -Script (Join-Path $PSScriptRoot 'windows-stability.ps1') -Parameters $stability
         if (-not $stabilityPassed) { $script:failed = $true }
     } else { Add-Skipped 'stability' 'Explicitly skipped with -SkipStability.' }
+    if (-not $SkipAttacks) {
+        # Keep the state/network/event demonstrations after the memory baseline: the held AppContainer and
+        # concurrent inspect/cancel exercise additional service state that should not warm the stability run.
+        $newDemos = Get-StageParameters -Name 'attack-demos-new' -Options $stageOptions
+        $newDemosPassed = Invoke-Stage -Name 'attack-demos-new' -Script (Join-Path $PSScriptRoot 'run-attack-demos.ps1') -Parameters $newDemos
+        if (-not $newDemosPassed) { $script:failed = $true }
+    } else { Add-Skipped 'attack-demos-new' 'Explicitly skipped with -SkipAttacks.' }
     $report.status = if ($script:failed) { 'failed' } else { 'passed' }
 } catch {
     $report.status = 'failed'

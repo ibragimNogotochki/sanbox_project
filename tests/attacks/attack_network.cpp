@@ -41,8 +41,8 @@ bool integer(const char *text, int minimum, int maximum, int &value) {
     return value >= minimum && value <= maximum;
 }
 bool denied(int code) {
-    return code == WSAEACCES || code == WSAECONNREFUSED || code == WSAENETUNREACH || code == WSAEHOSTUNREACH ||
-           code == WSAETIMEDOUT;
+    return code == WSAEACCES || code == WSAECONNREFUSED || code == WSAEADDRNOTAVAIL || code == WSAENETUNREACH ||
+           code == WSAEHOSTUNREACH || code == WSAETIMEDOUT;
 }
 sockaddr_storage address(int family, int port) {
     sockaddr_storage storage{};
