@@ -3,6 +3,7 @@
 #include "internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cctype>
@@ -470,17 +471,23 @@ std::string sanitize_run_id(const std::string &id) {
 }
 std::string new_run_id() {
     std::random_device random;
-    std::string id;
+    std::array<unsigned char, 16> bytes{};
+    // Use the entire OS random word. The old per-nibble calls invoked Windows rand_s 31 times per UUID.
+    for (std::size_t i = 0; i < bytes.size();) {
+        auto value = random();
+        for (std::size_t j = 0; j < sizeof(value) && i < bytes.size(); ++j, value >>= 8)
+            bytes[i++] = static_cast<unsigned char>(value & 0xffU);
+    }
+    bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0fU) | 0x40U);
+    bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3fU) | 0x80U);
     static const char hex[] = "0123456789abcdef";
-    for (std::size_t i = 0; i < 36; ++i) {
-        if (i == 8 || i == 13 || i == 18 || i == 23)
+    std::string id;
+    id.reserve(36);
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10)
             id.push_back('-');
-        else if (i == 14)
-            id.push_back('4');
-        else if (i == 19)
-            id.push_back(hex[8 + random() % 4]);
-        else
-            id.push_back(hex[random() % 16]);
+        id.push_back(hex[bytes[i] >> 4]);
+        id.push_back(hex[bytes[i] & 0x0fU]);
     }
     return id;
 }
