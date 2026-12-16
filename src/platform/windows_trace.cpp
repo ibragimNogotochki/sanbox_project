@@ -885,9 +885,8 @@ class Trace {
 std::mutex global_mutex;
 std::shared_ptr<Trace> global_trace;
 bool diagnostic_trace_disabled() {
-    auto root = path_from_utf8(service_data_root());
-    return GetFileAttributesW((root / L"memory-diagnostics.enabled").wstring().c_str()) != INVALID_FILE_ATTRIBUTES &&
-           GetFileAttributesW((root / L"trace-diagnostics.disabled").wstring().c_str()) != INVALID_FILE_ATTRIBUTES;
+    auto path = path_from_utf8(service_data_root()) / L"trace-diagnostics.disabled";
+    return GetFileAttributesW(path.wstring().c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 std::shared_ptr<Trace> get_trace() {
     if (diagnostic_trace_disabled())

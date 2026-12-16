@@ -73,7 +73,7 @@ function Write-MemoryDiagnostics {
             $lines | ForEach-Object { $_.Line } | Set-Content -LiteralPath (Join-Path $directory 'windows-memory.log') -Encoding UTF8
             foreach ($line in $lines) { Write-Host $line.Line }
             if ($env:GITHUB_ACTIONS) {
-                $ends = @(); $phases = @(); $virtuals = @(); $etw = ''; $traceStatus = ''; $lastHeap = ''; $lastRegions = ''; $lastDeltas = ''
+                $ends = @(); $phases = @(); $virtuals = @(); $regionSamples = @(); $etw = ''; $traceStatus = ''; $lastHeap = ''; $lastRegions = ''; $lastDeltas = ''
                 foreach ($line in $lines) {
                     if ($line.Line -match 'MEMORY-AGG n=(\d+) phase=finished deltas=(\S+)') { $lastDeltas = "$($Matches[1]):$($Matches[2])" }
                     if ($line.Line -match 'MEMORY n=(\d+) phase=([a-z-]+) rss=(\d+) private=(\d+) handles=(\d+) memory_error=(\d+) virtual=(\S+) heaps=0:(\d+)/(\d+)') {
@@ -83,6 +83,7 @@ function Write-MemoryDiagnostics {
                         if ($n -in @('6', '105', '505')) { $phases += $value }
                         if ($n -in @('5', '6', '105', '205', '305', '405', '505') -and $phase -eq 'end' -and $line.Line -match 'virtual=([^; ]+)(?:;regions=([^ ]+))?') {
                             $virtuals += "${n}:$($Matches[1])"
+                            if ($n -in @('5', '105', '305', '505')) { $regionSamples += "${n}:$($Matches[2])" }
                             if ($n -eq '505') { $lastRegions = $Matches[2] }
                         }
                         if ($n -eq '505' -and $phase -eq 'end') {
@@ -99,6 +100,7 @@ function Write-MemoryDiagnostics {
                 if ($ends.Count) { Write-Host "::notice::stability memory checkpoints (rss/private/handles/heap/blocks): $($ends -join ', ') ETW=$etw trace=$traceStatus virtual=$($virtuals -join ',')" }
                 if ($phases.Count) { Write-Host "::notice::stability memory phases (rss/private/handles/heap/blocks): $($phases -join ', ')" }
                 if ($lastHeap) { Write-Host "::notice::stability memory final heap: $lastHeap regions=$lastRegions" }
+                if ($regionSamples.Count) { Write-Host "::notice::stability memory virtual regions: $($regionSamples -join '; ')" }
                 if ($lastDeltas) { Write-Host "::notice::stability memory allocation deltas (samples/rss/private/positive/negative/max/min): $lastDeltas" }
             }
         }
@@ -187,12 +189,13 @@ $payloadRoot = Join-Path $root 'payloads'
 $target = Join-Path $payloadRoot 'sandbox_payload.exe'
 $report = [ordered]@{ started_utc = [DateTime]::UtcNow.ToString('o'); requested_runs = $Runs; requested_crashes = $Crashes; completed_runs = 0; completed_crashes = 0; crash_service = [bool]$CrashService; restart_service = [bool]$RestartService; samples = @(); status = 'running' }
 $memoryDiagnostics = $env:SANDBOX_MEMORY_DIAGNOSTICS -eq '1'
-$traceDisabled = $env:SANDBOX_MEMORY_DIAGNOSTICS_NO_ETW -eq '1' -or $env:SANDBOX_MEMORY_DIAGNOSTICS_NO_ETW -eq 'true'
+$traceDisabled = $memoryDiagnostics -and ($env:SANDBOX_MEMORY_DIAGNOSTICS_NO_ETW -eq '1' -or $env:SANDBOX_MEMORY_DIAGNOSTICS_NO_ETW -eq 'true')
 $memoryMarker = Join-Path $root 'memory-diagnostics.enabled'
 $traceMarker = Join-Path $root 'trace-diagnostics.disabled'
 $script:memoryReported = $false
 $job = $null
 try {
+    if (-not $traceDisabled) { Remove-Item -LiteralPath $traceMarker -Force -ErrorAction SilentlyContinue }
     if ($memoryDiagnostics) {
         New-Item -ItemType Directory -Force -Path $root | Out-Null
         New-Item -ItemType File -Force -Path $memoryMarker | Out-Null

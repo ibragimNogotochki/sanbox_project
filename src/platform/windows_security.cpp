@@ -8,6 +8,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <utility>
@@ -470,6 +471,23 @@ std::wstring windows_command_line(const std::string &executable, const std::vect
 std::wstring identity_local_appdata(HANDLE logon) {
     if (!logon)
         throw Error("AppContainer launch requires the sandbox identity logon token");
+    // The account's LocalAppData is invariant across runs. Repeated shell/COM lookups can retain
+    // memory in the service; keep only the last identity, keyed by its SID so a recreated account
+    // cannot reuse a stale path. Failures are not cached and can be retried by the next launch.
+    DWORD size = 0;
+    GetTokenInformation(logon, TokenUser, nullptr, 0, &size);
+    if (!size || GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+        win_check(false, "GetTokenInformation AppContainer environment identity size");
+    std::vector<unsigned char> token(size);
+    if (!GetTokenInformation(logon, TokenUser, token.data(), size, &size))
+        win_check(false, "GetTokenInformation AppContainer environment identity");
+    auto identity = sid_string(reinterpret_cast<TOKEN_USER *>(token.data())->User.Sid);
+    static std::mutex cache_mutex;
+    static std::string cached_identity;
+    static std::wstring cached_path;
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    if (identity == cached_identity && !cached_path.empty())
+        return cached_path;
     if (!ImpersonateLoggedOnUser(logon))
         win_check(false, "ImpersonateLoggedOnUser AppContainer environment");
     struct Revert {
@@ -482,11 +500,14 @@ std::wstring identity_local_appdata(HANDLE logon) {
             PWSTR value;
             ~Memory() { if (value) CoTaskMemFree(value); }
         } memory{known};
-        return known;
+        std::wstring path(known);
+        cached_identity = identity;
+        cached_path = std::move(path);
+        return cached_path;
     }
     if (known)
         CoTaskMemFree(known);
-    DWORD size = 0;
+    size = 0;
     GetUserProfileDirectoryW(logon, nullptr, &size);
     if (!size)
         win_check(false, "GetUserProfileDirectory AppContainer environment");
@@ -497,7 +518,10 @@ std::wstring identity_local_appdata(HANDLE logon) {
         profile.resize(size - 1);
     if (profile.empty())
         throw Error("sandbox identity profile path is empty");
-    return (std::filesystem::path(profile) / L"AppData" / L"Local").wstring();
+    auto path = (std::filesystem::path(profile) / L"AppData" / L"Local").wstring();
+    cached_identity = identity;
+    cached_path = std::move(path);
+    return cached_path;
 }
 std::wstring environment_block(const LaunchContext &context, const std::string &identity,
                                const std::wstring &launch_local_appdata) {

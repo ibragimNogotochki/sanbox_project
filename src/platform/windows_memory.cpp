@@ -26,7 +26,7 @@ constexpr const char *phase_names[] = {
     "request", "validated", "prepare", "prepared", "start", "state-mutex", "identity-ensure", "identity-secret",
     "identity-logon", "state-logon", "state-profile", "state-session", "state-caller-check", "state-marker", "state-package",
     "state-caller", "state", "network-guid", "network-open", "network-layer", "network-filters", "network", "token", "copy",
-    "environment", "job", "pipes", "spawn", "verify", "trace", "process-done", "trace-flush", "trace-delivery", "trace-loss",
+    "environment-local", "environment", "job", "pipes", "spawn", "verify", "trace", "process-done", "trace-flush", "trace-delivery", "trace-loss",
     "trace-cleared", "trace-finished", "network-cleanup", "state-cleanup", "end", "cleanup", "cleaned", "logged", "finished"};
 constexpr std::size_t phase_count = sizeof(phase_names) / sizeof(phase_names[0]);
 struct PhaseStats {

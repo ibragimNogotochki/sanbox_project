@@ -661,6 +661,7 @@ void launch_native(const LaunchContext &context, RunResult &result) {
                                      ? context.config.identity : "SYSTEM";
     auto payload_environment = environment_block(context, environment_identity);
     auto local_appdata = identity_local_appdata(state.logon());
+    memory_snapshot(memory_scope.run, "environment-local");
     auto environment = environment_block(context, environment_identity, local_appdata);
     memory_snapshot(memory_scope.run, "environment");
     Handle job(CreateJobObjectW(nullptr, nullptr));
