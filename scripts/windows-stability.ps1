@@ -73,13 +73,24 @@ function Write-MemoryDiagnostics {
             $lines | ForEach-Object { $_.Line } | Set-Content -LiteralPath (Join-Path $directory 'windows-memory.log') -Encoding UTF8
             foreach ($line in $lines) { Write-Host $line.Line }
             if ($env:GITHUB_ACTIONS) {
+                $ends = @(); $phases = @(); $etw = ''; $lastHeap = ''
                 foreach ($line in $lines) {
-                    if ($line.Line -match 'MEMORY n=(5|6|105|205|305|405|505) phase=(start|state|network|token|copy|trace|process-done|end)' -and
-                        ($Matches[1] -eq '6' -or $Matches[2] -eq 'end')) {
-                        $message = $line.Line -replace '%', '%25' -replace '\r', '%0D' -replace '\n', '%0A'
-                        Write-Host "::notice::$message"
+                    if ($line.Line -match 'MEMORY n=(\d+) phase=([a-z-]+) rss=(\d+) private=(\d+) handles=(\d+) memory_error=(\d+) virtual=(\S+) heaps=0:(\d+)/(\d+)') {
+                        $n = $Matches[1]; $phase = $Matches[2]; $rss = $Matches[3]; $private = $Matches[4]; $handles = $Matches[5]; $heap = $Matches[8]; $blocks = $Matches[9]
+                        $value = "${n}:${phase}=$rss/$private/$handles/$heap/$blocks"
+                        if ($n -in @('5', '6', '105', '205', '305', '405', '505') -and $phase -eq 'end') { $ends += $value }
+                        if ($n -eq '6') { $phases += $value }
+                        if ($n -eq '505' -and $phase -eq 'end') {
+                            if ($line.Line -match 'heaps=(\S+)') { $lastHeap = $Matches[1] }
+                            if ($line.Line -match 'mitigation=(\d+) mitigation_tdh=(\d+) registry=(\d+) registry_tdh=(\d+) file_start=(\d+) file_end=(\d+) file_tdh=(\d+) general=(\d+) general_tdh=(\d+)') {
+                                $etw = "$($Matches[1])/$($Matches[2])/$($Matches[3])/$($Matches[4])/$($Matches[5])/$($Matches[6])/$($Matches[7])/$($Matches[8])/$($Matches[9])"
+                            }
+                        }
                     }
                 }
+                if ($ends.Count) { Write-Host "::notice::stability memory checkpoints (rss/private/handles/heap/blocks): $($ends -join ', ') ETW=$etw" }
+                if ($phases.Count) { Write-Host "::notice::stability memory phases (rss/private/handles/heap/blocks): $($phases -join ', ')" }
+                if ($lastHeap) { Write-Host "::notice::stability memory final heap: $lastHeap" }
             }
         }
         if ($env:GITHUB_ACTIONS) {
