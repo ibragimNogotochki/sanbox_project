@@ -98,6 +98,7 @@ std::string heap_stats() {
 }
 std::string virtual_stats() {
     std::uint64_t private_bytes = 0, private_rw = 0, mapped = 0, image = 0, reserved = 0;
+    std::array<SizeCount, 128> sizes{};
     SYSTEM_INFO system{};
     GetSystemInfo(&system);
     auto address = reinterpret_cast<std::uintptr_t>(system.lpMinimumApplicationAddress);
@@ -114,6 +115,18 @@ std::string virtual_stats() {
                 private_bytes += info.RegionSize;
                 if ((info.Protect & 0xff) == PAGE_READWRITE || (info.Protect & 0xff) == PAGE_EXECUTE_READWRITE)
                     private_rw += info.RegionSize;
+                auto it = std::find_if(sizes.begin(), sizes.end(), [&](const auto &item) {
+                    return item.size == info.RegionSize;
+                });
+                if (it == sizes.end()) {
+                    it = std::find_if(sizes.begin(), sizes.end(), [](const auto &item) { return !item.count; });
+                    if (it == sizes.end())
+                        it = std::min_element(sizes.begin(), sizes.end(), [](const auto &left, const auto &right) {
+                            return left.count < right.count;
+                        });
+                    *it = {info.RegionSize, 1};
+                } else
+                    ++it->count;
             } else if (info.Type == MEM_MAPPED)
                 mapped += info.RegionSize;
             else if (info.Type == MEM_IMAGE)
@@ -123,8 +136,17 @@ std::string virtual_stats() {
         }
         address = base + info.RegionSize;
     }
+    std::sort(sizes.begin(), sizes.end(), [](const auto &left, const auto &right) {
+        return left.size * left.count > right.size * right.count;
+    });
+    std::string regions;
+    for (std::size_t i = 0; i < 5 && sizes[i].count; ++i) {
+        if (!regions.empty())
+            regions += ',';
+        regions += std::to_string(sizes[i].size) + 'x' + std::to_string(sizes[i].count);
+    }
     return std::to_string(private_bytes) + '/' + std::to_string(private_rw) + '/' + std::to_string(mapped) + '/' +
-           std::to_string(image) + '/' + std::to_string(reserved);
+           std::to_string(image) + '/' + std::to_string(reserved) + ";regions=" + regions;
 }
 } // namespace
 
