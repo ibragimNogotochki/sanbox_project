@@ -377,8 +377,10 @@ class Trace {
         if (code != ERROR_SUCCESS) {
             session_ = 0;
             session_warning_ = warning("security audit session", code);
+            memory_trace_state(0);
             return;
         }
+        memory_trace_state(1);
         EVENT_TRACE_LOGFILEW log{};
         log.LoggerName = name_.data();
         log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
@@ -391,8 +393,10 @@ class Trace {
             session_warning_ = warning("security audit consumer", error ? error : ERROR_GEN_FAILURE);
             (void)ControlTraceW(session_, nullptr, &properties_.properties, EVENT_TRACE_CONTROL_STOP);
             session_ = 0;
+            memory_trace_state(0);
             return;
         }
+        memory_trace_state(3);
         try {
             thread_ = std::thread([this] {
                 auto code = ProcessTrace(&consumer_, 1, nullptr, nullptr);
@@ -405,6 +409,7 @@ class Trace {
             consumer_ = INVALID_PROCESSTRACE_HANDLE;
             (void)ControlTraceW(session_, nullptr, &properties_.properties, EVENT_TRACE_CONTROL_STOP);
             session_ = 0;
+            memory_trace_state(0);
             return;
         }
         code = EnableTraceEx2(session_, &mitigation_provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE,
@@ -427,6 +432,8 @@ class Trace {
         file_ = code == ERROR_SUCCESS;
         if (!file_)
             file_warning_ = warning("kernel file", code) + "; file denials may be unreported";
+        memory_trace_state(3U | (mitigation_ ? 4U : 0U) | (general_ ? 8U : 0U) | (registry_ ? 16U : 0U) |
+                           (file_ ? 32U : 0U));
     }
     ~Trace() {
         if (consumer_ != INVALID_PROCESSTRACE_HANDLE) {
@@ -462,7 +469,8 @@ class Trace {
         if (session_ && (mitigation_ || general_ || registry_ || file_)) {
             {
                 std::lock_guard<std::mutex> lock(control_mutex_);
-                (void)FlushTraceW(session_, nullptr, &properties_.properties);
+                auto code = ControlTraceW(session_, nullptr, &properties_.properties, EVENT_TRACE_CONTROL_FLUSH);
+                memory_trace_flush(code);
             }
             memory_snapshot(state->memory_sequence, "trace-flush");
             // FlushTrace queues delivery; give the consumer a bounded interval to process it.

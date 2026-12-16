@@ -20,6 +20,8 @@ std::mutex sequence_mutex;
 std::uint64_t sequence = 0;
 std::atomic<bool> diagnostics{false};
 std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(MemoryCounter::Count)> counters{};
+std::atomic<std::uint32_t> trace_state{0}, trace_flush_code{0};
+std::atomic<std::uint64_t> trace_flush_calls{0}, trace_flush_errors{0};
 constexpr const char *phase_names[] = {
     "request", "validated", "prepare", "prepared", "start", "state-mutex", "identity-ensure", "identity-secret",
     "identity-logon", "state-logon", "state-profile", "state-session", "state-caller-check", "state-marker", "state-package",
@@ -231,6 +233,10 @@ std::uint64_t memory_run() {
         sequence = 0;
         for (auto &counter : counters)
             counter.store(0);
+        trace_state.store(0);
+        trace_flush_code.store(0);
+        trace_flush_calls.store(0);
+        trace_flush_errors.store(0);
         reset_phases();
     }
     diagnostics.store(active);
@@ -241,6 +247,18 @@ std::uint64_t memory_run() {
 void memory_counter(MemoryCounter counter) {
     if (diagnostics.load() && counter < MemoryCounter::Count)
         ++counters[static_cast<std::size_t>(counter)];
+}
+void memory_trace_state(std::uint32_t state) {
+    if (diagnostics.load())
+        trace_state.store(state);
+}
+void memory_trace_flush(std::uint32_t code) {
+    if (diagnostics.load()) {
+        trace_flush_code.store(code);
+        ++trace_flush_calls;
+        if (code)
+            ++trace_flush_errors;
+    }
 }
 void memory_snapshot(std::uint64_t run, const char *phase) {
     if (!run)
@@ -265,6 +283,9 @@ void memory_snapshot(std::uint64_t run, const char *phase) {
     for (std::size_t i = 0; i < static_cast<std::size_t>(MemoryCounter::Count); ++i)
         line += std::string(" ") + counter_name(static_cast<MemoryCounter>(i)) + '=' +
                 std::to_string(counters[i].load());
+    line += " trace_state=" + std::to_string(trace_state.load()) + " trace_flush_code=" +
+            std::to_string(trace_flush_code.load()) + " trace_flush_calls=" + std::to_string(trace_flush_calls.load()) +
+            " trace_flush_errors=" + std::to_string(trace_flush_errors.load());
     emit_log(default_config().log_file, line);
 }
 } // namespace sandbox::detail
