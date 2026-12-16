@@ -521,6 +521,13 @@ class Trace {
         files_[irp] = {state, record.EventHeader.ProcessId, security_text(utf8(target)), now};
     }
     void file_end(const EVENT_RECORD &record) {
+        // File end events are global. Avoid decoding unrelated events (and repeatedly invoking TDH)
+        // when no tracked payload has an outstanding file request.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (files_.empty())
+                return;
+        }
         std::uint64_t irp = 0;
         std::uint32_t status = 0;
         bool has_irp = property_pointer(record, L"Irp", irp);
