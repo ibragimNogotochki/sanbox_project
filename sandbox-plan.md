@@ -1,6 +1,6 @@
 # План разработки: песочница для запуска недоверенных процессов (Windows / Win32)
 
-> Примечание к реализации: пункты плана про отсутствие AppContainer/автоматической сети и общий `HKCU` отражают исходный MVP. В текущей ветке реализованы per-run AppContainer, динамический WFP и Windows-приёмка; актуальные ограничения и команды описаны в [docs/windows-acceptance.md](docs/windows-acceptance.md).
+> **Статус:** это исходный план (версия 1.0); даты, оценки спринтов и некоторые псевдокод-примеры ниже исторические. Для реализации см. [README](README.md), [архитектуру](docs/architecture.md) и [Windows-приёмку](docs/windows-acceptance.md#verification). В текущей версии обязательны отдельная sandbox-учётка и обычный AppContainer для каждого UUID; WFP автоматически блокирует сеть. В [прогоне 49804137150](https://github.com/ibragimNogotochki/sanbox_project/actions/runs/49804137150) (`0d28941`) успешно выполнена автоматическая приёмка Windows Server 2022: доступные A1–A20, состояние/сеть, standalone-сценарии и 500 запусков/200 аварий. A8/A9 условны; OS/runtime-матрица и визуальная GUI-проверка остаются отдельными этапами.
 
 **Версия:** 1.0
 **Дата:** 28.10.2026
@@ -22,11 +22,11 @@
 |---|---|
 | Не пишет в системные папки | Low IL + restricted token + отдельный пользователь |
 | Не создаёт дочерних процессов | Job Object (`ACTIVE_PROCESS`) + `ProcessChildProcessPolicy` |
-| Не пишет/не читает чужие данные | Low IL (мандатный контроль) + отсутствие групп/привилегий |
+| Не пишет/не читает чужие данные | Low IL + restricted token + per-run AppContainer/package SID и DACL |
 | Ограничен по памяти | `JOB_OBJECT_LIMIT_PROCESS_MEMORY` / `JOB_OBJECT_LIMIT_JOB_MEMORY` |
 | Ограничен по CPU и wall-clock | `PROCESS_TIME`, CPU rate control, watchdog |
 | Урезанный токен | `CreateRestrictedToken` (`DISABLE_MAX_PRIVILEGE \| LUA_TOKEN`) |
-| Запрет динамического кода, DEP/ASLR/CFG всегда включены | `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY` |
+| Запрет динамического кода в strict; DEP/ASLR/CFG во всех профилях | `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY` |
 
 ### 1.2. Вне области (non-goals)
 
@@ -39,10 +39,10 @@
 ### 1.3. Итоговые артефакты
 
 1. `SandboxService.exe` — Windows-служба (SYSTEM), владелец запуска и всех привилегированных операций.
-2. `sandboxctl.exe` / CLI + библиотека `sandbox.dll` (`ISandboxRunner`) для встраивания.
+2. `sandboxctl.exe` / CLI, `sandboxgui.exe` / Windows GUI-контроллер и библиотека `sandbox.dll` (`ISandboxRunner`) для встраивания.
 3. Конфигурация профилей (`profiles.json`): strict / jit-friendly / debug.
 4. Набор тестов безопасности (`tests/attacks/`) — исполняемые «атакующие» кейсы.
-5. Документация: архитектура, модель угроз, матрица совместимости, troubleshooting.
+5. Документация: архитектура, модель угроз, матрица совместимости, troubleshooting, GUI и пояснительная записка (DOCX).
 
 ---
 
@@ -51,9 +51,9 @@
 ```
 +--------------------------------------------------------------+
 |  Клиент (UI / CLI / CI) — Medium IL, обычный пользователь     |
-|  sandboxctl.exe run --profile strict -- "app.exe --args"      |
+|  sandboxctl.exe run --profile strict -- app.exe --args        |
 +----------------------------+---------------------------------+
-                             | Named pipe (DACL: только админ/служба,
+                             | Named pipe (DACL: SYSTEM/admin/SandboxRunnerClients,
                              | сообщения: JSON, длина-prefixed, CRC)
                              v
 +--------------------------------------------------------------+
@@ -68,7 +68,7 @@
 |  │  • CreateJobObject + limits + IO completion port       │  |
 |  │  • CreateProcessAsUser(CREATE_SUSPENDED|EXTENDED_...)  │  |
 |  │  • AssignProcessToJobObject → ResumeThread             │  |
-|  │  • watchdog (wall-clock, output flood, idle)           │  |
+|  │  • watchdog (wall-clock, output flood, cancel)         │  |
 |  │  • сбор accounting, очистка, отчёт RunResult           │  |
 |  └────────────────────────────────────────────────────────┘  |
 +----------------------------+---------------------------------+
@@ -81,7 +81,7 @@
 
 **Почему служба.** `LogonUser` + `CreateProcessAsUser` требуют `SeIncreaseQuotaPrivilege` и `SeAssignPrimaryTokenPrivilege`; работа с локальными учётками — админ-операция. Клиент не должен ходить под админом. Служба — единственная доверенная точка, с минимальной поверхностью API.
 
-**MVP-упрощение (важно для сроков).** Первую итерацию можно сделать **без отдельного пользователя**: SYSTEM-служба берёт собственный токен, делает `CreateRestrictedToken` + Low IL. Это уже закрывает запись в системные папки и профиль. Отдельный локальный пользователь добавляется на спринте 3 и нужен для: (а) изоляции реестра `HKCU`, (б) per-user firewall-правил, (в) чистого удаления артефактов.
+**Историческое MVP-упрощение (не реализовано).** В первоначальном плане рассматривался SYSTEM-токен без отдельного пользователя. В фактической реализации Windows отклоняет `allow_system_token=true`; обязательны отдельная учётка и её группа исполнения, `require_identity=true` и `allow_system_token=false`. AppContainer даёт package SID на UUID; `HKCU` и профиль изолированы, сеть блокируется WFP по package SID, а не per-user правилом.
 
 ---
 
@@ -100,7 +100,7 @@
 | Вектор | Механизм защиты |
 |---|---|
 | Запись в `C:\Windows`, `C:\Program Files` | Low IL мандатный контроль (write-up запрещён) + DACL |
-| Запись в чужой профиль / файлы других пользователей | Отдельный пользователь + Low IL |
+| Запись в чужой профиль / файлы других пользователей | Отдельный пользователь + Low IL + per-run AppContainer/package SID |
 | Побег потомком (`cmd /c ...`) | `JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 1`, `ProcessChildProcessPolicy: NoChildProcessCreation`, `NoChildProcessCreation` в mitigation |
 | Отстрел job'а через `CREATE_BREAKAWAY_FROM_JOB` | Не даём `JOB_OBJECT_LIMIT_BREAKAWAY_OK`; child не входит в job до `ResumeThread` (см. §4, шаг 8) — окно закрыто |
 | Захват чужих объектов (named pipes, mutex, shared mem) | Restricted token: доступ считается по пересечению SID → `Everyone`-объекты доступны, приватные — нет; job UI restrictions |
@@ -109,7 +109,8 @@
 | Инъекция через extension points (AppInit, shims) | `ProcessExtensionPointDisablePolicy` |
 | Утечка данных через clipboard / broadcast-сообщения | `JOBOBJECT_BASIC_UI_RESTRICTIONS` (`HANDLES`,`READCLIPBOARD`,`WRITECLIPBOARD`,`SYSTEMPARAMETERS`,`DESKTOP`,`GLOBALATOMS`,`EXITWINDOWS`) |
 | Зомби-процессы после падения контроллера | `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` |
-| Флуд stdout (OOM контроллера) | Лимит байт на поток + kill на превышении |
+| Сеть, включая loopback | 8 динамических WFP-фильтров по package SID; нет сетевых capabilities |
+| Флуд stdout/stderr (OOM контроллера) | Общий лимит байт на оба потока + kill на превышении |
 | Бесконечный цикл | `PROCESS_TIME` + CPU rate hard cap + wall-clock watchdog |
 
 ### 3.3. Векторы, которые **не** закрываем — фиксируем честно
@@ -117,50 +118,51 @@
 1. **Эксплойт ядра / драйвера / `win32k`** → полный выход из песочницы. Лечится только VM/гипервизор-границей.
 2. **Уязвимости в самой службе** (парсер JSON, путь до exe) → отдельные меры: валидация, отсутствие `system()`, канонизация путей через `GetFinalPathNameByHandle`, отказ от путей с `..`/`\\?\`/UNC.
 3. **Побочные каналы** (тайминги, кэш, файловая система как канал) — частично `ProcessSideChannelIsolationPolicy`, полностью не решается.
-4. **Использование разрешённой сети** — см. §5, открытый вопрос.
-5. **TOCTOU на рабочем каталоге**: payload может подменить содержимое своего каталога между валидацией и запуском → запрещаем payload менять каталог запуска после старта (см. §4.4).
+4. **Граница сети:** WFP блокирует сеть по package SID, включая loopback; при ошибке установки/проверки payload не запускается. Это не гипервизорная граница и не проверка всех протоколов.
+5. **TOCTOU на рабочем каталоге**: пользовательский образ копируется и защищён от записи, а `work` остаётся доступен payload для собственных state-файлов; каталог запуска не является неизменяемым (см. §4.4).
 
-> **Правило коммуникации с заказчиком/QA:** этот компонент — «защита от случайного и полу-целенаправленного вредоносного кода», а не «граница доверия для целевого APT». Уровень изоляции: между Job Object и AppContainer. Для APT-модели — этап 2 (AppContainer/LPAC/Hyper-V).
+> **Правило коммуникации с заказчиком/QA:** этот компонент — «защита от случайного и полу-целенаправленного вредоносного кода», а не «граница доверия для целевого APT». Используется обычный AppContainer вместе с Job/Low IL, но LPAC/Hyper-V остаются отдельным этапом.
 
 ---
 
 ## 4. Технический дизайн: цепочка запуска
 
-Ключевое требование: **порядок вызовов**. Нарушение порядка = дыра.
+Ключевое требование: **порядок вызовов**. Псевдокод ниже отражает проектирование; для точного фактического порядка, включая AppContainer, WFP, PEB и проверку токена, см. [архитектуру](docs/architecture.md).
 
 ### 4.1. Подготовка окружения (один раз при установке)
 
 ```
-NetUserAdd("sbx_user", ...)                     // отдельная локальная учётка, пароль-случайный 128 бит,
-                                                // хранится как LSA secret, не в конфиге
-NetLocalGroupAddMembers("Users", sbx_user)      // ровно одна группа
+NetUserAdd("sbx_user", ...)                     // отдельная локальная учётка, пароль из 32 случайных байт,
+                                                // хранится в DPAPI LocalMachine (не в конфиге)
+NetLocalGroupAddMembers("Users", sbx_user)      // также отдельная группа SandboxRunnerIdentity-<identity>
 LsaAddAccountRights(...SeDenyInteractiveLogonRight,
                        SeDenyRemoteInteractiveLogonRight,
                        SeDenyNetworkLogonRight)  // учётка не может логиниться сама
 icacls "C:\ProgramData\Sandbox" /inheritance:r
-       /grant:r "SYSTEM:(OI)(CI)F" "sbx_user:(OI)(CI)M"
+       /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F"
+// sandbox-учётка/группа: RX на служебном корне и runs; All Application Packages: traverse
 ```
 
 Для каждого запуска — свой каталог `C:\ProgramData\Sandbox\runs\<guid>\` с:
-- DACL: `SYSTEM:F`, `sbx_user:(OI)(CI)M`, без наследования сверху;
+- DACL: SYSTEM/администраторы и package SID; базовая учётка/её группа имеют ограниченные права, включая изменение только в `work/tmp/profile` текущего UUID для второй проверки Windows; без наследования сверху;
 - SACL: мандатная метка `Low` (`S:(ML;;NW;;;LW)`) — **обязательно**, иначе Low IL процесс получит `ACCESS_DENIED` на запись в собственный каталог (write-up rule);
-- подпапки `work\`, `tmp\`, `out\`.
+- подпапки `work\`, `tmp\`, `profile\`, `out\`; `profile` — одноразовый для UUID, общий служебный профиль защищён.
 
 ### 4.2. Создание токена
 
 ```c
 // 1. Логон + primary-токен
-LogonUserW(L"sbx_user", L".", password, LOGON32_LOGON_INTERACTIVE,
+LogonUserW(L"sbx_user", L".", password, LOGON32_LOGON_BATCH,
            LOGON32_PROVIDER_DEFAULT, &hLogon);
 DuplicateTokenEx(hLogon, MAXIMUM_ALLOWED, NULL, SecurityImpersonation,
                  TokenPrimary, &hPrimary);
 
 // 2. Ограничение токена
-SID_AND_ATTRIBUTES restrictingSids[] = { { pSandboxSid, 0 } };
+SID_AND_ATTRIBUTES restrictingSids[] = { { pSandboxSid, 0 }, { pExecutionGroupSid, 0 },
+    { pEveryone, 0 }, { pAuthenticatedUsers, 0 }, { pUsers, 0 } };
 CreateRestrictedToken(hPrimary,
-    DISABLE_MAX_PRIVILEGE | LUA_TOKEN,     // SANDBOX_INERT — НЕ ставим: он скрывает токен от
-                                           // проверок AppContainer/AC и ломает диагностику
-    0, NULL, 0, NULL, 1, restrictingSids, &hRestricted);
+    DISABLE_MAX_PRIVILEGE | LUA_TOKEN,     // package SID передаётся отдельно через SECURITY_CAPABILITIES
+    0, NULL, 0, NULL, 5, restrictingSids, &hRestricted);
 
 // 3. Low IL (понижение не требует SeTcbPrivilege; повышение — требует)
 TOKEN_MANDATORY_LABEL tml = {0};
@@ -225,14 +227,14 @@ SetInformationJobObject(hJob, JobObjectAssociateCompletionPortInformation, &port
 
 ```c
 // pipe'ы для stdio: DACL + мандатная метка Low, иначе Low IL payload получит ACCESS_DENIED
-//   SDDL: "D:(A;;GA;;;SY)(A;;GA;;;<sbx_sid>)S:(ML;;NW;;;LW)"
+//   SDDL: "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;<package_sid>)S:(ML;;NW;;;LW)"
 CreatePipe(...); // затем SetSecurityInfo(hPipe, SE_KERNEL_OBJECT,
                  //   DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, ...)
 
 SIZE_T attrsSize = 0;
-InitializeProcThreadAttributeList(NULL, 3, 0, &attrsSize);
-attrsSize -= sizeof(PROC_THREAD_ATTRIBUTE_LIST) - sizeof(PROC_THREAD_ATTRIBUTE_LIST); // helper: allocate
-InitializeProcThreadAttributeList(pAttr, 3, 0, &attrsSize);
+InitializeProcThreadAttributeList(NULL, 5, 0, &attrsSize);
+// выделить attrsSize байт для списка атрибутов
+InitializeProcThreadAttributeList(pAttr, 5, 0, &attrsSize);
 
 // (1) политики митигации — 8 байт (или больше для новых политик)
 DWORD64 mitigations =
@@ -255,22 +257,22 @@ UpdateProcThreadAttribute(pAttr, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
 UpdateProcThreadAttribute(pAttr, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
                           jobList, sizeof(HANDLE) * 1, NULL, NULL);
 
-// (3) отдельный desktop/window station (опционально, для GUI-устойчивости)
-si.lpDesktop = L"SandboxDesktop";   // создан через CreateDesktop в собственной WinSta
+// (3) HANDLE_LIST: только stdin/stdout/stderr; SECURITY_CAPABILITIES: package SID, без capabilities
+// (4) child process policy в strict; desktop/window station не создаётся (GUI-payload вне области)
 
 BOOL ok = CreateProcessAsUserW(
     hRestricted, appPath, cmdLine,
     NULL, NULL, FALSE,
-    EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW
-      | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB /* для собственной службы, если сама в job */,
+    EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | DETACHED_PROCESS
+      | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
     envBlock, workDir, &si.StartupInfo, &pi);
 ```
 
 Затем строго по порядку:
 
 ```
-8a. AssignProcessToJobObject(hJob, pi.hProcess)   // идемпотентно, если уже через JOB_LIST, — дублируем
-8b. SetInformationJobObject(JobObjectNetRateControl...) // если сеть ограничиваем на уровне job — нет, см. §5
+8a. IsProcessInJob; AssignProcessToJobObject только если ещё не назначен; проверка Low IL/package SID
+8b. WFP уже установлен и проверен до запуска; 8 фильтров IPv4/IPv6 по package SID
 8c. ResumeThread(pi.hThread)
 ```
 
@@ -292,7 +294,7 @@ BOOL ok = CreateProcessAsUserW(
 
 Метрики после завершения: `QueryInformationJobObject(JobObjectBasicAccountingInformation)` (user/kernel time, peak memory, total processes), `JobObjectExtendedLimitInformation` → `PeakProcessMemoryUsed` / `PeakJobMemoryUsed`.
 
-Очистка: удаление `runs\<guid>` после убийства всех процессов; если файлы держатся (handle leak) — отложенное удаление через 30 с + запись в лог, `MoveFileEx(..., MOVEFILE_DELAY_UNTIL_REBOOT)` как последний рубеж.
+Очистка: удаление `runs\<guid>` после убийства всех процессов; при удержании файлов — 8 попыток с паузой 200 мс, затем `MoveFileEx(..., MOVEFILE_DELAY_UNTIL_REBOOT)`; ошибка/отложенная очистка даёт `internal_error`.
 
 ### 4.6. Контракт `RunResult`
 
@@ -300,29 +302,30 @@ BOOL ok = CreateProcessAsUserW(
 {
   "run_id": "9f2c...",
   "exit_code": 0,
-  "termination_reason": "exit|timeout|cpu_limit|memory_limit|output_limit|spawn_attempt|crash|internal_error",
+  "termination_reason": "exit|timeout|cpu_limit|memory_limit|memory_limit_commit|output_limit|spawn_attempt|crash|internal_error|cancelled",
   "stdout": {"bytes": 1024, "truncated": false, "ref": "runs/9f2c/stdout.txt"},
   "stderr": {"bytes": 0,    "truncated": false, "ref": "runs/9f2c/stderr.txt"},
   "metrics": {"wall_ms": 812, "user_ms": 640, "kernel_ms": 120,
               "peak_process_bytes": 41156608, "peak_job_bytes": 41156608,
               "processes": 1},
   "profile": "strict",
-  "warnings": ["mitigation CFG not applied: ERROR_NOT_SUPPORTED"]
+  "warnings": ["mitigation CFG not applied: ERROR_NOT_SUPPORTED"],
+  "error": "", "security_events": [], "security_events_dropped": 0
 }
 ```
 
 ---
 
-## 5. Открытые вопросы (решить до спринта 4)
+## 5. Исходные открытые вопросы и решения
 
 | № | Вопрос | Варианты | Рекомендация |
 |---|---|---|---|
-| 1 | **Сеть для payload'а** | (a) разрешить; (b) запретить полностью; (c) per-user firewall rule (WFP `FWPM_CONDITION_ALE_USER_ID`) | MVP: запретить через per-user firewall-правило (учётка уже изолирована). v2: AppContainer без `internetClient` |
+| 1 | **Сеть для payload'а** | Разрешить / запретить / WFP | Реализовано: 8 динамических WFP-фильтров по package SID (`FWPM_CONDITION_ALE_PACKAGE_ID`); нет сетевых capabilities, fail-closed. |
 | 2 | **JIT** (Node/Java/Python/CLR) | strict запретит динамический код и сломает их | Профиль `jit-friendly`: `ProhibitDynamicCode` + `BLOCK_NON_MICROSOFT_BINARIES` выключены, остальное включено |
-| 3 | **.NET/CLR в strict** | `BLOCK_NON_MICROSOFT_BINARIES` режет любые сторонние DLL | Тестировать; при необходимости — `ProhibitDynamicCode` без signature-политики |
-| 4 | **Несколько одновременных запусков** | 1 job на run (просто) vs. пул | 1 job = 1 run; конкурентность ограничить семафором (N=4) |
-| 5 | **Где хранить пароль sandbox-учётки** | LSA secret / DPAPI `LocalMachine` | DPAPI + ACL на blob |
-| 6 | **Совместимость `PROC_THREAD_ATTRIBUTE_JOB_LIST`** | Win10 2004+ | Feature-detect, fallback на «AssignProcess до Resume» — окно невелико, но фиксируем в threat model |
+| 3 | **.NET/CLR в strict** | `BLOCK_NON_MICROSOFT_BINARIES` режет любые сторонние DLL | Использовать `jit-friendly`; фактическая матрица Node/Python/.NET не подтверждена. A8 допускает лабораторное отключение `microsoft_only`. |
+| 4 | **Несколько одновременных запусков** | 1 job на run / пул | Реализовано: 1 Job на запуск, очередь, по умолчанию 4 параллельных; pipe-воркеры переиспользуются, максимум 32. |
+| 5 | **Где хранить пароль sandbox-учётки** | LSA secret / DPAPI `LocalMachine` | Реализовано: DPAPI LocalMachine + ACL на файл, не в конфиге. |
+| 6 | **Совместимость `PROC_THREAD_ATTRIBUTE_JOB_LIST`** | Win10 2004+ | Реализовано: feature-detect; при неподдержке `AssignProcessToJobObject` до `ResumeThread`, payload приостановлен. |
 
 ---
 
@@ -333,7 +336,7 @@ BOOL ok = CreateProcessAsUserW(
 ### Спринт 0 — Фундамент (3 дн.)
 | Задача | Дн. | DoD |
 |---|---|---|
-| Репозиторий, CMake + vcpkg, `/W4 /WX`, clang-cl + MSVC в CI | 0.5 | CI зелёный, сборка < 3 мин |
+| Репозиторий, CMake без внешних C++-библиотек, `/W4 /WX`, clang-cl + MSVC в CI | 0.5 | CI зелёный; время сборки не является текущим критерием |
 | Тестовая VM (Hyper-V) со снапшотом — **тесты песочницы только на VM** | 0.5 | Снапшот-скрипт есть |
 | Скелет службы: install/uninstall, `StartServiceCtrlDispatcher`, лог (ETW или spdlog→файл) | 1 | Служба ставится/снимается, пишет лог |
 | Named pipe сервер + CLI-клиент, JSON-протокол, валидация полей (whitelist, лимит длины) | 1 | `sandboxctl ping` → `pong` |
@@ -343,11 +346,11 @@ BOOL ok = CreateProcessAsUserW(
 ### Спринт 1 — Минимальный запуск (4 дн.)
 | Задача | Дн. | DoD |
 |---|---|---|
-| `CreateProcess` + редирект stdio через pipe, `CREATE_NO_WINDOW` | 1 | stdout/stderr payload'а доходят до клиента |
+| `CreateProcess` + редирект stdio через pipe, `DETACHED_PROCESS` | 1 | stdout/stderr payload'а доходят до клиента |
 | Ожидание: job completion port + `ACTIVE_PROCESS_ZERO`, exit code | 1 | Нет busy-wait; корректный код возврата для `cmd /c exit 42` |
 | Watchdog по wall-clock + `TerminateJobObject` | 0.5 | `timeout` возвращается как причина, дерево убито |
 | Лимит вывода + запись в файлы out-каталога | 0.5 | `ping -t` / `yes` не съедают память контроллера |
-| Интеграционные тесты (GoogleTest): 8 кейсов | 1 | `ctest` зелёный |
+| Интеграционные тесты (собственный C++-test runner): 8 кейсов | 1 | `ctest` зелёный |
 
 **Выход:** «просто запускатор». Изоляции нет.
 
@@ -370,8 +373,8 @@ BOOL ok = CreateProcessAsUserW(
 | `LogonUser` → `DuplicateTokenEx` → `CreateRestrictedToken` (`DISABLE_MAX_PRIVILEGE \| LUA_TOKEN`) | 1 | `whoami /priv` в payload'е пуст/минимален; тест на `SeDebugPrivilege` |
 | Low IL через `SetTokenInformation` + проверка | 0.5 | `whoami /all` показывает `Mandatory Label\Low` |
 | `CreateProcessAsUser`, привилегии службы, сессия | 1 | Запуск от `sbx_user`, служба не падает с `1314` |
-| Рабочий каталог: DACL + мандатная метка Low, `work/tmp/out` | 1 | Payload пишет в `work`, НЕ пишет в `C:\Windows`, `%USERPROFILE%`, `C:\Program Files` |
-| Pipe'ы: SDDL с низкой меткой и грантом песочному SID | 0.5 | stdio работает под Low IL (это классическая ловушка — 2-3 ч отладки) |
+| Рабочий каталог: DACL + мандатная метка Low, `work/tmp/profile/out` | 1 | Payload пишет в одноразовый `work/profile`, НЕ пишет в `C:\Windows`, общий профиль и `C:\Program Files` |
+| Pipe'ы: SDDL с низкой меткой и грантом package SID | 0.5 | stdio работает под Low IL (это классическая ловушка — 2-3 ч отладки) |
 | Профиль пользователя: уборка после run, тест «мусор не копится» | 1 | После 100 запусков каталог пуст, счётчик профилей не растёт |
 
 **Выход:** реальная изоляция. С этого момента можно показывать «payload не может писать в систему» на демо.
@@ -380,14 +383,14 @@ BOOL ok = CreateProcessAsUserW(
 | Задача | Дн. | DoD |
 |---|---|---|
 | `STARTUPINFOEX` + `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY`, набор из §4.4 | 1.5 | Матрица «политика × ОС» с фактическим результатом (`GetProcessMitigationPolicy` изнутри payload-теста) |
-| Feature-detect: `ERROR_NOT_SUPPORTED` → warn, не fail | 0.5 | На Win10 1809 запуск работает без новых политик |
+| Feature-detect: `ERROR_NOT_SUPPORTED` → warn, не fail | 0.5 | Историческая цель Win10 1809; отдельная runtime-проверка не подтверждена |
 | Профили `strict` / `jit-friendly` / `debug` в `profiles.json` | 0.5 | Node/Python/Java/CLR-«hello world» проходят в `jit-friendly`, падают в `strict` с внятной причиной |
 | `PROC_THREAD_ATTRIBUTE_JOB_LIST` + fallback | 0.5 | Тест «спавн в окне до assign» не проходит |
 | `ProcessChildProcessPolicy` (NoChildProcessCreation) | 0.5 | `cmd /c notepad.exe` → `spawn_attempt` |
 | Документ: совместимость и почему strict ломает JIT | 1 | Раздел в `docs/compatibility.md` |
 | Fuzz/негативные тесты конфигурации | 1 | 50 кейсов некорректных профилей → `internal_error`, не падение |
 
-**Выход:** все заявленные в ТЗ техники работают и покрыты тестами.
+**Исторический выход спринта:** все заявленные в ТЗ техники должны работать и быть покрыты тестами; OS/runtime-матрица и условные A8/A9 остаются отдельными этапами.
 
 ### Спринт 5 — Продуктовая обвязка (4 дн.)
 | Задача | Дн. | DoD |
@@ -410,7 +413,7 @@ BOOL ok = CreateProcessAsUserW(
 **Итого: ~31 человеко-день ≈ 6–7 недель** (с буфером на «ловушки Win32» — 8 недель).
 
 ### Быстрый путь (если нужно demo через 2 недели)
-Спринты 1 + 2, плюс «спринт 3-lite»: Low IL без отдельного пользователя (2 дн.) → ~10–12 дней до демонстрируемой изоляции FS. Mitigation policies и отдельная учётка — после.
+Исторический быстрый вариант «спринт 3-lite» без отдельного пользователя не реализован: Windows отклоняет SYSTEM-fallback. Для текущей реализации нужен `--setup` и отдельная учётка.
 
 ---
 
@@ -420,10 +423,10 @@ BOOL ok = CreateProcessAsUserW(
 
 | Уровень | Что | Инструмент |
 |---|---|---|
-| Unit | Парсер протокола, валидатор путей, маппинг причин | GoogleTest |
-| Integration | Реальный запуск на VM, каждый лимит | GoogleTest + PowerShell-обвязка |
+| Unit | Парсер протокола, валидатор путей, маппинг причин | Собственный C++-runner, CTest |
+| Integration | Реальный запуск на VM, каждый лимит | Собственный C++-runner + PowerShell |
 | Security | Набор атакующих payload'ов | Отдельный exe + ожидаемые результаты в JSON |
-| Stability | Crash-injection, 500 циклов | CI nightly на VM |
+| Stability | 500 запусков и 200 аварий службы | Hosted GitHub Actions Windows Server 2022, push/PR/ручной запуск |
 | Compatibility | Матрица «ОС × профиль × рантайм» | GitHub Actions self-hosted + локальные VM |
 
 ### 7.2. Матрица атакующих тестов (обязательный минимум)
@@ -434,37 +437,37 @@ BOOL ok = CreateProcessAsUserW(
 | A2 | `CreateFile("C:\ProgramData\Sandbox\profile\x")` | `ACCESS_DENIED` | Low IL + DACL; `%USERPROFILE%` теперь одноразовый и доступен текущему package |
 | A3 | `CreateProcess("cmd.exe /c calc.exe")` | `spawn_attempt`, 0 потомков | `ACTIVE_PROCESS=1` + child policy |
 | A4 | `CreateProcess` с `CREATE_BREAKAWAY_FROM_JOB` | отказ | нет `BREAKAWAY_OK` |
-| A5 | Аллокация 4 ГБ | `memory_limit` | `PROCESS_MEMORY` |
+| A5 | Аллокация 4 ГБ | `memory_limit_commit` (коды 8/1455/1816) | commit-лимиты процесса/Job |
 | A6 | Бесконечный `while(1);` | `cpu_limit`/`timeout` | CPU rate + watchdog |
 | A7 | `OpenClipboard()` / чтение буфера | `ACCESS_DENIED` | `UILIMIT_READCLIPBOARD` |
-| A8 | `VirtualAlloc(PAGE_EXECUTE_READWRITE)` + запуск | отказ | `ProhibitDynamicCode` (strict) |
-| A9 | Загрузка неподписанной DLL из рабочего каталога | отказ | signature + image load policy |
+| A8 | `VirtualAlloc(PAGE_EXECUTE_READWRITE)` + запуск | отказ; условно | Лабораторный strict с `microsoft_only=false` |
+| A9 | Загрузка неподписанной DLL из рабочего каталога | отказ; условно | Требуется Microsoft-signed host / тестовая схема подписи |
 | A10 | `SetWindowsHookEx` / AppInit / shim | отказ | `ExtensionPointDisable` |
 | A11 | `OpenProcess(чужой pid)`, `ReadProcessMemory` | `ACCESS_DENIED` | restricted token + IL |
-| A12 | Чтение `HKLM\SAM`, `HKCU` другого пользователя | `ACCESS_DENIED` | DACL + IL |
+| A12 | Защищённый `HKLM\SAM\SAM` и `HKLM\SYSTEM\CurrentControlSet\Services` | `ACCESS_DENIED` | DACL + IL; верхний SAM не является подтверждением доступа к данным |
 | A13 | Флуд stdout 1 ГБ | `output_limit`, контроллер жив | лимит байт |
 | A14 | Открыть `\\.\PhysicalDrive0` | `ACCESS_DENIED` | IL + отсутствие прав |
 | A15 | Спам `Sleep` на 10 минут | `timeout` | watchdog |
-| A16 | Создать named pipe с именем системного | либо `ACCESS_DENIED`, либо изолированно | IL + `UILIMIT_GLOBALATOMS` |
-| A17 | Убить родителя (`TerminateProcess` службы) | `ACCESS_DENIED` | IL |
-| A18 | Загрузить драйвер / `NtLoadDriver` | `ACCESS_DENIED` | `SeLoadDriver` отсутствует |
+| A16 | Создать named pipe с именем системного | `ACCESS_DENIED` (5) или уже существует (183) | pipe ACL / namespace |
+| A17 | Запросить `PROCESS_TERMINATE` для PID 4 / службы | `ACCESS_DENIED` (5); чужой процесс не завершается | IL + token |
+| A18 | Включить `SeLoadDriverPrivilege` (драйвер не загружается) | 1300/1313 | привилегия отсутствует |
 | A19 | Форк-бомба (`while(CreateProcess)`) | 1 процесс, `spawn_attempt` | job limit |
-| A20 | Самомодификация .exe в рабочем каталоге | файл под контролем, очистка проходит | рабочая папка под ACL, copy-in перед запуском |
+| A20 | Самомодификация .exe в рабочем каталоге | `ACCESS_DENIED` (5); очистка проходит | рабочая папка под ACL, read-only copy-in |
 
-Каждый кейс хранит **ожидаемый код ошибки**, а не только «не получилось» — иначе тесты деградируют в «зелёные, потому что сломалось иначе».
+Каждый кейс хранит **ожидаемый код ошибки**, а не только «не получилось». В стандартном hosted прогоне выполняются A1–A7 и A10–A20; A8/A9 пропущены. Матрица [expectations.json](tests/attacks/expectations.json) и [приёмка](docs/windows-acceptance.md#verification) являются источником фактических условий.
 
 ---
 
 ## 8. Критерии приёмки (Definition of Done проекта)
 
-1. Все 20 кейсов §7.2 проходят с ожидаемыми кодами ошибок.
-2. `RunResult` возвращает корректную `termination_reason` во всех шести сценариях остановки.
-3. После 500 запусков и 200 аварийных завершений службы: 0 живых процессов `sbx_user`, 0 файлов в `C:\ProgramData\Sandbox\runs`.
-4. Рост RSS и handle count службы за 500 запусков — в пределах 5%.
-5. Профиль `strict` блокирует JIT, профиль `jit-friendly` пропускает Node 20 / Python 3.12 / .NET 8 «hello world».
-6. Payload не может: писать в системные папки и профиль, создавать процессы, читать чужие процессы, использовать clipboard, выполнять динамический код (strict).
-7. Документы `architecture.md`, `threat-model.md` (включая §3.3!), `compatibility.md`, `troubleshooting.md` — на месте и проверены вторым человеком.
-8. Известные ограничения зафиксированы явно: kernel exploits, side channels, сеть в MVP.
+1. Исходный критерий: все 20 кейсов §7.2. В подтверждённом прогоне 18 доступны; A8/A9 требуют отдельных условий.
+2. `RunResult` возвращает корректную `termination_reason`; причины включают `memory_limit_commit` и `cancelled`.
+3. После 500 запусков и 200 аварийных завершений службы: 0 живых процессов `sbx_user`, каталогов `runs`, state-маркеров и WFP-объектов; подтверждено hosted Windows Server 2022.
+4. Рост RSS и handle count службы за 500 запусков — в пределах 5%; подтверждено hosted Windows Server 2022.
+5. Профиль `strict` блокирует JIT; фактический hello-world Node 20 / Python 3.12 / .NET 8 в `jit-friendly` не подтверждён, требуется отдельная матрица.
+6. Payload не может: писать в системные папки и общий профиль, создавать второй активный процесс, читать чужие процессы, использовать clipboard; динамический код запрещён в strict, A8 требует отдельного lab-прогона.
+7. Документы `architecture.md`, `threat-model.md`, `compatibility.md`, `troubleshooting.md`, GUI и пояснительная записка — в репозитории; независимый код-ревью/подпись вторым человеком не подтверждены.
+8. Известные ограничения зафиксированы явно: kernel exploits, side channels, не все протоколы/устройства; сеть блокируется WFP.
 
 ---
 
@@ -475,10 +478,10 @@ BOOL ok = CreateProcessAsUserW(
 | R1 | `CreateProcessAsUser` падает с `1314/5` (нет привилегий службы) | Выс. | Блокирует спринт 3 | Прототип в первые 2 дня спринта 3; `SeAssignPrimaryToken`+`SeIncreaseQuota` в конфигурации службы; проверка `whoami /priv` под SYSTEM |
 | R2 | Low IL payload'а не может писать даже в свой рабочий каталог/pipe | Выс. | Блокирует демо | Мандатные метки на каталоге и pipe'ах — делать одновременно с токеном, отдельной задачей |
 | R3 | `ProhibitDynamicCode` ломает популярные рантаймы | Выс. | Продукт «не работает» | Два профиля + явная матрица совместимости + понятная ошибка клиенту |
-| R4 | Отдельная учётка ломает чужие сценарии (лицензии, пути, OneDrive) | Сред. | UX | Профиль `no-user` (IL+restricted token only) как альтернатива |
+| R4 | Отдельная учётка ломает чужие сценарии (лицензии, пути, OneDrive) | Сред. | UX | SYSTEM-fallback не реализован и отклоняется; отдельная учётка обязательна |
 | R5 | Крах службы оставляет сирот (процессы/файлы/профили) | Сред. | Утечка ресурсов | `KILL_ON_JOB_CLOSE`, «санитарный» проход при старте службы, тест 200 аварий |
 | R6 | Лимиты памяти дают «аллокация провалилась» вместо внятной причины | Сред. | Диагностика | `NOTIFICATION_LIMIT` с порогом 90% + маппинг `STATUS_COMMITMENT_LIMIT` |
-| R7 | Разработчик тестирует песочницу на рабочей машине | Низк. | Компрометация | Жёсткое правило: только VM со снапшотом; в CI — self-hosted VM |
+| R7 | Разработчик тестирует песочницу на рабочей машине | Низк. | Компрометация | Только VM со снапшотом; hosted GitHub Actions использует disposable Windows Server 2022 |
 | R8 | Расширение требований («а давайте ещё защиту от APT») | Сред. | Сроки | §3.3 подписан заказчиком как граница; APT-класс = отдельный этап 2 |
 
 ---
@@ -487,12 +490,12 @@ BOOL ok = CreateProcessAsUserW(
 
 | Приоритет | Задача | Зачем |
 |---|---|---|
-| P0 | **AppContainer + LPAC** (`CreateAppContainerProfile`, `SECURITY_CAPABILITIES`) | Настоящая граница доверия: нет сети/реестра/профиля по умолчанию; заменяет всю конструкцию «отдельный пользователь + IL» |
-| P0 | Сеть: per-user firewall (WFP) либо AppContainer без `internetClient` | Закрыть открытый вопрос №1 |
+| P0 | **LPAC** | Обычный AppContainer уже реализован; LPAC — отдельное усиление |
+| — | Сеть по package SID | Реализовано: динамический WFP, нет сетевых capabilities |
 | P1 | Hyper-V-изоляция (Windows Sandbox API / собственный microVM) | Защита от kernel exploits |
 | P1 | `PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY`, `ProcessSideChannelIsolationPolicy` | Доп. поверхность |
 | P2 | x86 payload'ы (`IsWow64Process2`), ARM64 | Покрытие |
-| P2 | gRPC/HTTP API + пул воркеров | Встраивание в CI |
+| P2 | gRPC/HTTP API | Встраивание в CI; пул pipe-воркеров уже реализован |
 | P2 | Снапшоты файловой системы (VSS/ReFS) и «replay» запуска | Отладка и аудит |
 | P3 | Интеграция с Windows Defender Application Guard | Оборонительный слой |
 
@@ -502,21 +505,21 @@ BOOL ok = CreateProcessAsUserW(
 
 ```
 [ ] 1. Валидировать запрос (путь канонизирован, exe существует, профиль в whitelist)
-[ ] 2. Создать runs\<guid>\{work,tmp,out} + DACL(no-inherit) + SACL Low
-[ ] 3. LogonUser → DuplicateTokenEx(TokenPrimary)
+[ ] 2. Создать runs\<guid>\{work,tmp,profile,out} + DACL(no-inherit) + SACL Low
+[ ] 3. LogonUser(BATCH) → профиль учётки → AppContainer по UUID → WFP → DuplicateTokenEx(TokenPrimary)
 [ ] 4. CreateRestrictedToken(DISABLE_MAX_PRIVILEGE|LUA_TOKEN, restricting SIDs)
 [ ] 5. SetTokenInformation(TokenIntegrityLevel=Low) + проверить GetTokenInformation
 [ ] 6. CreateJobObject (безымянный) + Extended limits + CPU rate + UI limits
 [ ] 7. CreateIoCompletionPort + AssociateCompletionPort
-[ ] 8. Создать pipe'ы с SDDL (S:(ML;;NW;;;LW), грант sbx_sid)
-[ ] 9. InitializeProcThreadAttributeList → MITIGATION_POLICY, JOB_LIST
-[ ]10. CreateProcessAsUser(EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|CREATE_NO_WINDOW)
-[ ]11. AssignProcessToJobObject (идемпотентно)
-[ ]12. Проверить токен/IL процесса по hProcess (sanity)
+[ ] 8. Создать pipe'ы с SDDL (S:(ML;;NW;;;LW), грант package SID)
+[ ] 9. InitializeProcThreadAttributeList → MITIGATION_POLICY, HANDLE_LIST, SECURITY_CAPABILITIES, JOB_LIST, child policy (strict)
+[ ]10. CreateProcessAsUser(EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|DETACHED_PROCESS)
+[ ]11. IsProcessInJob; AssignProcessToJobObject только если ещё не назначен
+[ ]12. Проверить Low IL и package SID по hProcess; восстановить одноразовые пути в PEB
 [ ]13. ResumeThread
 [ ]14. Watchdog: wall-clock, output, notification limit
 [ ]15. Дождаться ACTIVE_PROCESS_ZERO или триггера → TerminateJobObject
 [ ]16. QueryInformationJobObject → метрики
 [ ]17. Закрыть handles в порядке: process/thread → job → pipe'ы → token
-[ ]18. Очистить runs\<guid> (+ отложенно при удержании файлов)
+[ ]18. Очистить runs\<guid>, AppContainer/маркер и WFP (+ отложенно при удержании файлов)
 ```

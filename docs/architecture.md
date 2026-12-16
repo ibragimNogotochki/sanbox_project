@@ -6,7 +6,7 @@
 - `sandboxctl.exe`: клиент; по умолчанию Windows named pipe, Linux — явно не изолирующий локальный backend.
 - `sandboxgui.exe`: нативный Windows GUI-контроллер; использует тот же named pipe/`ISandboxRunner`, выполняет запросы в фоновых потоках и не запускает payload напрямую. Поддерживает все Windows-команды CLI, выбранный pipe, точные лимиты, UUID, бинарный stdin и JSON операций; административные команды запускают соседний `SandboxService.exe` через UAC. Модель формы/форматирования тестируется на Linux без открытия окна.
 - `SandboxService.exe`: SCM-служба LocalSystem; установка/удаление/старт/стоп, `--setup`, `--console` для диагностики.
-- `src/platform/windows_*`: токен/identity, AppContainer state, динамическая WFP-сеть, DACL/SACL, Job Object, process attributes, pipes, watchdog, метрики, ETW-наблюдение security-событий.
+- `src/platform/windows_*`: `windows_identity.cpp` — учётка/токен; `windows_security.cpp` — DACL/SACL/пути; `windows_state.cpp` — AppContainer; `windows_network.cpp` — WFP; `windows_process.cpp` — Job, process attributes, pipes, watchdog и метрики; `windows_trace.cpp` — ETW-наблюдение security-событий.
 - `src/platform/posix.cpp`: development backend для Linux (`fork/exec/poll`, `setrlimit`, process group); не используется на Windows и не является границей доверия.
 
 ## Доверенная граница
@@ -18,7 +18,7 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 ## Порядок Windows-запуска
 
 1. Валидация запроса, профиля и канонического пути; пользовательский EXE копируется в per-run `work`.
-2. `runs/<UUID>/{work,tmp,profile,out}`, защищённый DACL, Low SACL; родитель `runs` и предки образа доступны sandbox-пользователю только для traverse, а `runs` — также All Application Packages. Если локальные предки (включая корень диска) не дают All Application Packages обход, служба добавляет не наследуемый traverse/read-attributes ACE; это не даёт перечисления или записи. State-файлы доступны только текущему package SID.
+2. `runs/<UUID>/{work,tmp,profile,out}`, защищённый DACL, Low SACL; служебный корень и `runs` дают sandbox-учётке/группе RX (включая перечисление), All Application Packages — только traverse. Если локальные предки (включая корень диска) не дают All Application Packages обход, служба добавляет не наследуемый traverse/read-attributes ACE; это не даёт перечисления или записи. Для второй проверки Windows базовой учётке и её группе выдаются права изменения только внутри `work/tmp/profile` текущего UUID; package ACL отдельно изолирует чужие UUID.
 3. `LogonUserW(LOGON32_LOGON_BATCH)` для отдельной учётки, `LoadUserProfileW`, impersonation и `CreateAppContainerProfile(SandboxRunner-<UUID>)`; SID выводится и проверяется. Windows также ищет регистрацию package в контексте вызывающего `CreateProcessAsUserW`, поэтому при отличном пользователе службы тот же SID регистрируется отдельно для LocalSystem/вызывающего пользователя; обе регистрации удаляются.
 4. `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE|LUA_TOKEN)` с restricting SID sandbox-пользователя, его отдельной локальной группы `SandboxRunnerIdentity-<identity>`, Everyone, Authenticated Users и Users; опасные привилегии удаляются явно. Windows не принимает package/All Application Packages SID в `CreateRestrictedToken`; package добавляется в токен процесса через `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`. Для второй проверки restricting SIDs учётке и группе выдаются права изменения только в `work/tmp/profile` текущего UUID; package ACE отдельно запрещает доступ другому AppContainer. WFP устанавливает 8 динамических block-фильтров по package SID до создания процесса.
 5. `SetTokenInformation(TokenIntegrityLevel=Low)` + `GetTokenInformation` sanity check.
@@ -42,7 +42,7 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 
 ## Очередь, отмена и история
 
-По умолчанию 4 параллельных запуска; остальные ожидают condition variable. `cancel` помечает активный или queued UUID, watchdog убивает Job. `shutdown()` службы отменяет все активные и queued запуски. История ограничена 100 результатами и 16 МиБ output data в памяти; старые записи могут сохранять только метрики/refs; `inspect` без ID возвращает summaries без output data, `inspect ID` возвращает полный результат. После перезапуска службы история теряется. `clean` без ID удаляет только stale UUID-каталоги, не активные запуски.
+По умолчанию 4 параллельных запуска; остальные ожидают condition variable. `cancel` помечает активный или queued UUID, watchdog убивает Job. `shutdown()` службы отменяет все активные и queued запуски. История ограничена 100 результатами и 16 МиБ output data в памяти; старые записи могут сохранять только метрики/refs; `inspect` без ID возвращает summaries с пустым `data` и сохранёнными метаданными/событиями, `inspect ID` — полный результат, если данные ещё сохранены. В JSON CLI без ID возвращается массив, с ID — один объект; в протоколе `results` всегда массив. После перезапуска службы история теряется. `clean` без ID удаляет stale UUID-каталоги и AppContainer-маркеры, не активные запуски и не историю в памяти.
 
 ## Файлы и очистка
 
@@ -54,4 +54,4 @@ Named pipe: `\\.\pipe\SandboxRunner`, локальный, `PIPE_REJECT_REMOTE_CL
 - Используется обычный AppContainer; LPAC/Hyper-V, GUI-payload, GPU, x86/ARM64 payload не поддерживаются; GUI-контроллер существует только на Windows.
 - История не персистентна; лог ротируется на 1 МиБ + `.1`. Security/service-события также отправляются в Windows Event Log (Application/SandboxRunner). ETW best-effort: отсутствие события не доказывает отсутствие попытки; не все API/отказы доступны, а обычные проверки рантайма могут давать `access_denied`.
 - `HKCU` AppContainer и его профиль удаляются после запуска; профиль отдельной учётки загружается/выгружается для создания и удаления package.
-- Windows runtime/VM-приёмка не выполнялась в Linux-среде разработки; hosted Windows CI запускает автоматическую приёмку в Windows Server 2022. Полная OS/рантайм-матрица и ручная GUI-приёмка остаются отдельными этапами; см. [Windows-приёмку](windows-acceptance.md).
+- Для коммита `0d28941` [прогон 49804137150](https://github.com/ibragimNogotochki/sanbox_project/actions/runs/49804137150) подтвердил нативную автоматическую приёмку в Windows Server 2022. Полная OS/рантайм-матрица (включая Windows 10/11), условные A8/A9 и ручная визуальная GUI-приёмка остаются отдельными этапами; см. [Windows-приёмку](windows-acceptance.md#verification).

@@ -1,6 +1,6 @@
 # SandboxRunner — песочница для запуска консольных приложений на C++/Win32
 
-Реализация курсового проекта по [`sandbox-plan.md`](sandbox-plan.md). Целевая платформа — **Windows 10 1809+ / 11 / Server 2019+, x64**. В репозитории есть Windows-служба `SandboxService.exe`, CLI `sandboxctl.exe`, нативный графический контроллер `sandboxgui.exe`, разделяемая библиотека `sandbox.dll` с `ISandboxRunner`, профили `strict`, `jit-friendly`, `debug`, протокол named pipe и тесты. Linux-сборка предназначена только для разработки: она запускает обычные процессы и **не обеспечивает изоляцию**.
+Реализация курсового проекта; [`sandbox-plan.md`](sandbox-plan.md) — исходный план с пометками о фактической реализации. Целевая платформа — **Windows 10 1809+ / 11 / Server 2019+, x64**. В репозитории есть Windows-служба `SandboxService.exe`, CLI `sandboxctl.exe`, нативный графический контроллер `sandboxgui.exe`, разделяемая библиотека `sandbox.dll` с `ISandboxRunner`, профили `strict`, `jit-friendly`, `debug`, протокол named pipe и тесты. Linux-сборка предназначена только для разработки: она запускает обычные процессы и **не обеспечивает изоляцию**.
 
 > Не запускайте недоверенный код на рабочей машине. Для Windows-тестов используйте одноразовую VM со снапшотом. На Windows каждый запуск получает отдельный AppContainer и динамическую WFP-политику сети; внешний firewall не требуется. Это не защита от kernel/driver exploits, GUI/Win32k и целевого APT.
 
@@ -76,7 +76,7 @@ ctest --test-dir build --output-on-failure
 .\build\Release\sandboxctl.exe ping
 ```
 
-`--setup` создаёт локальную учётную запись `sbx_user`, группу `SandboxRunnerClients`, каталог `C:\ProgramData\Sandbox`, защищённый DPAPI-секрет и права batch-logon. Пароль генерируется случайно, не выводится и не хранится в репозитории. Учётной записи запрещены интерактивный, RDP и сетевой вход; запуск использует `LOGON32_LOGON_BATCH`, поскольку интерактивный вход запрещён. Настройка идемпотентна; существующая учётка без секрета не сбрасывается автоматически. `--install` устанавливает зависимости `BFE` и `ProfSvc`; при обновлении уже работающей службы сначала выполните `--stop`, затем `--install`/`--start`.
+`--setup` создаёт локальную учётную запись `sbx_user`, клиентскую группу `SandboxRunnerClients`, отдельную группу исполнения `SandboxRunnerIdentity-<identity>` и каталог `C:\ProgramData\Sandbox`; также создаются защищённый DPAPI-секрет и права batch-logon. Пароль генерируется случайно, не выводится и не хранится в репозитории. Учётной записи запрещены интерактивный, RDP и сетевой вход; запуск использует `LOGON32_LOGON_BATCH`, поскольку интерактивный вход запрещён. Настройка идемпотентна; существующая учётка без секрета не сбрасывается автоматически. `--install` устанавливает зависимости `BFE` и `ProfSvc`; при обновлении уже работающей службы сначала выполните `--stop`, затем `--install`/`--start`.
 
 Обычный пользователь может работать с CLI и GUI без админ-прав, если администратор добавил его в локальную группу:
 
@@ -139,7 +139,7 @@ Copy-Item .\myapp.exe C:\ProgramData\Sandbox\payloads\myapp.exe
 
 ### Попытки запрещённых действий
 
-В Windows служба записывает наблюдаемые попытки в `security_events`, в `C:\ProgramData\Sandbox\sandbox.log` (`SECURITY run=<UUID> ...`) и в Windows Event Log `Application/SandboxRunner`. CLI в текстовом режиме выводит строки `security:` в stderr; `--json` возвращает тот же массив на stdout без диагностических строк. GUI показывает отдельную панель «Попытки запрещённых действий» и число попыток в истории/результате. История и `inspect` сохраняют события даже когда stdout/stderr не возвращаются в кратком списке.
+В Windows служба записывает наблюдаемые попытки в `security_events`, в `C:\ProgramData\Sandbox\sandbox.log` (`SECURITY run=<UUID> ...`) и в Windows Event Log `Application/SandboxRunner`. CLI в текстовом режиме выводит строки `security:` в stderr; `--json` возвращает тот же массив на stdout без диагностических строк. GUI показывает отдельную панель «Попытки запрещённых действий» и число попыток в истории/результате. История и `inspect` сохраняют события, даже когда данные stdout/stderr в кратком списке очищены. CLI `--json inspect` без UUID возвращает массив с пустым `data`; с UUID — один объект полного сохранённого результата.
 
 Каждое событие содержит `type` (`spawn_attempt`, `dynamic_code`, `image_load`, `win32k`, `access_denied`), `action`, `outcome` (`blocked`, `observed`, `reported`), `source`, Unix-время `timestamp_ms`, `pid`, `target_pid`, `code`/`code_kind`, `access_mask`, `target`, `detail`, `count`. Одинаковые наблюдения объединяются, сохраняются первые 64 различных событий; `security_events_dropped` показывает число не сохранённых наблюдений, включая повторения событий, которые не вошли в первые 64. Пустой массив означает «не зафиксировано», не «попыток не было».
 
@@ -197,8 +197,8 @@ CMake: `find_package(SandboxRunner CONFIG REQUIRED)` и `target_link_libraries(a
 .\scripts\run-attack-demos.ps1 -BuildDir .\build -Cases state,network,events -ConfirmDisposableVM
 ```
 
-`state` сравнивает разные UUID/SID и одновременно пытается прочитать маркеры другого AppContainer; `network` независимо проверяет host-side IPv4/IPv6 TCP/UDP loopback и bind/listen; `events` проверяет `security_events` и `inspect` (ETW — best-effort). Подробности и лабораторный `dynamic`: [модель угроз](docs/threat-model.md#attack-demos).
+По умолчанию runner выполняет 11 сценариев; `dynamic` — отдельный лабораторный режим. `state` сравнивает разные UUID/SID и одновременно пытается прочитать маркеры другого AppContainer; `network` независимо проверяет host-side IPv4/IPv6 TCP/UDP loopback и bind/listen; `events` проверяет `security_events` и `inspect` (ETW — best-effort). Подробности: [модель угроз](docs/threat-model.md#attack-demos).
 
 `--setup`/`--install`/`--start` можно заменить командами `sandboxctl setup|install|start`. Для удаления службы: `SandboxService.exe --stop`, затем `SandboxService.exe --uninstall`. Учётка и DPAPI-секрет не удаляются автоматически; удаляйте их вручную только если уверены, что они принадлежат этой установке.
 
-Известные ограничения: A8 требует лабораторный `strict` с `microsoft_only=false`, A9 — подписанный host/тестовую схему подписи. Полный Windows runtime/VM-прогон и совместимость рантаймов не проверены в Linux-среде разработки; hosted Windows CI запускает автоматическую приёмку в Windows Server 2022 VM и публикует JSON-отчёты. Linux backend не является песочницей.
+**Проверено:** [GitHub Actions, прогон 49804137150](https://github.com/ibragimNogotochki/sanbox_project/actions/runs/49804137150) для коммита `0d28941`: Linux, MSVC, clang-cl и `windows-vs` завершились успешно. В hosted Windows Server 2022 VM прошли smoke (включая стандартного пользователя), изоляция состояния/сети, доступные A1–A20, три новых standalone EXE и стабильность: 500 запусков и 200 аварий службы; рост RSS/handles не превышает 5%. A8/A9 условны и в этом прогоне пропущены; Windows 10/11, другие Server-версии, Node 20/Python 3.12/.NET 8 и ручная визуальная проверка GUI не подтверждены этим прогоном. Подробности: [Windows-приёмка](docs/windows-acceptance.md#verification). Linux backend не является песочницей.

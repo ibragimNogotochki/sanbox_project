@@ -120,8 +120,8 @@ Get-Content C:\ProgramData\Sandbox\sandbox.log -Tail 30
 
 ## `ACCESS_DENIED` на работе с `work`/pipe
 
-- `work/tmp/out` и pipe должны иметь Low SACL. Проверьте ACL на `C:\ProgramData\Sandbox\runs\<UUID>` во время запуска (каталог удаляется после завершения).
-- Родитель `runs` должен давать sandbox SID и All Application Packages только traverse. Per-run каталог и `work` дают общей учётке только обход, без перечисления или доступа к чужим state-файлам; текущий package SID получает доступ к своему состоянию.
+- `work/tmp/profile/out` и pipe должны иметь Low SACL. Проверьте ACL на `C:\ProgramData\Sandbox\runs\<UUID>` во время запуска (каталог удаляется после завершения).
+- Служебный корень и `runs` дают sandbox SID/группе RX (включая перечисление), All Application Packages — только traverse. Per-run каталог и `work` дают общей учётке/группе RX; для второй проверки Windows им также разрешено изменение в `work/tmp/profile` текущего UUID. Чужие state-файлы изолированы package ACL; текущий package SID получает доступ к своему состоянию.
 - `%USERPROFILE%` теперь одноразовый и доступен текущему package SID на запись. Общий `C:\ProgramData\Sandbox\profile` остаётся защищённым; A2 проверяет его.
 
 ## `strict` не запускает пользовательский EXE
@@ -151,8 +151,8 @@ Job notification при 90% даёт `memory_limit`. Если `VirtualAlloc`/com
 .\scripts\windows-isolation.ps1 -BuildDir .\build -ConfirmDisposableVM
 ```
 
-Скрипт проверяет TCP/UDP loopback, bind/listen, IPv4/IPv6 и наличие/удаление 8 WFP-фильтров. Внешний firewall не нужен.
+Скрипт проверяет TCP/UDP loopback, bind/listen, IPv4/IPv6 и наличие/удаление 8 WFP-фильтров. Внешний firewall не нужен. [Подтверждённый hosted прогон](windows-acceptance.md#verification) проверил IPv4/IPv6, WFP-объекты и их удаление в Windows Server 2022; это не проверка всех протоколов или Windows-версий.
 
 ## Linux
 
-`--local` на Linux запускает обычные процессы с `fork/exec`, process group и `setrlimit`. Это только development backend: нет Low IL, Job Object, отдельного пользователя и реальной изоляции. Не запускайте недоверенный код.
+`--local` на Linux запускает обычные процессы с `fork/exec`, process group и `setrlimit`. Это только development backend: нет Low IL, Job Object, отдельного пользователя и реальной изоляции. Не запускайте недоверенный код. Для Windows используйте [приёмочный скрипт](windows-acceptance.md#verification) в одноразовой VM.
