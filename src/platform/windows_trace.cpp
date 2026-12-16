@@ -231,9 +231,8 @@ bool raw_file_create(const EVENT_RECORD &record, std::uint64_t &irp, std::wstrin
         return false;
     auto version = record.EventHeader.EventDescriptor.Version;
     if (!data.skip(version == 0 ? 2 * size + 12 : size + 16))
-        return true;
-    (void)data.null_string(target);
-    return true;
+        return false;
+    return data.null_string(target);
 }
 bool raw_file_end(const EVENT_RECORD &record, std::uint64_t &irp, std::uint32_t &status) {
     Payload data(record);
@@ -490,18 +489,11 @@ class Trace {
     void file_start(const EVENT_RECORD &record, const std::shared_ptr<RunTrace> &state) {
         std::uint64_t irp = 0;
         std::wstring target;
-        bool has_irp = property_pointer(record, L"Irp", irp);
-        bool has_target = property_string(record, L"FileName", target);
-        if (!has_irp || !has_target) {
-            std::uint64_t raw_irp = 0;
-            std::wstring raw_target;
-            if (raw_file_create(record, raw_irp, raw_target)) {
-                if (!has_irp)
-                    irp = raw_irp;
-                if (!has_target)
-                    target = raw_target;
-            }
-        }
+        bool has_target = raw_file_create(record, irp, target);
+        if (!irp)
+            (void)property_pointer(record, L"Irp", irp);
+        if (!has_target)
+            (void)property_string(record, L"FileName", target);
         if (!irp)
             return;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -521,8 +513,9 @@ class Trace {
         files_[irp] = {state, record.EventHeader.ProcessId, security_text(utf8(target)), now};
     }
     void file_end(const EVENT_RECORD &record) {
-        // File end events are global. Avoid decoding unrelated events (and repeatedly invoking TDH)
-        // when no tracked payload has an outstanding file request.
+        // File completion is global. The first raw field is the IRP: filter by it before calling TDH.
+        // Decoding all system completions while a payload has any outstanding request is expensive and
+        // can retain private memory in the service across runs.
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (files_.empty())
@@ -530,21 +523,20 @@ class Trace {
         }
         std::uint64_t irp = 0;
         std::uint32_t status = 0;
-        bool has_irp = property_pointer(record, L"Irp", irp);
-        bool has_status = property_dword(record, L"Status", status);
-        if (!has_irp || !has_status) {
-            std::uint64_t raw_irp = 0;
-            std::uint32_t raw_status = 0;
-            if (raw_file_end(record, raw_irp, raw_status)) {
-                if (!has_irp)
-                    irp = raw_irp;
-                if (!has_status) {
-                    status = raw_status;
-                    has_status = true;
-                }
-            }
+        bool has_status = raw_file_end(record, irp, status);
+        if (!irp) {
+            // Unknown raw layouts may still be decoded for a tracked process; never decode unrelated events.
+            if (!find(record.EventHeader.ProcessId) || !property_pointer(record, L"Irp", irp))
+                return;
         }
-        if (!irp || !has_status)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!files_.count(irp))
+                return;
+        }
+        if (!has_status)
+            has_status = property_dword(record, L"Status", status);
+        if (!has_status)
             return;
         FileRequest request;
         {
