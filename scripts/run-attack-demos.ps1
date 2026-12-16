@@ -342,6 +342,7 @@ foreach ($name in $Cases) {
         if (-not $events.Count) { throw "child did not report a spawn_attempt security event: $($result.Output)" }
     }
     if ($name -eq 'events') {
+        if ($output.Contains('case=events operation=child status=unexpected') -or $output.Contains('case=events operation=child status=error')) { throw "events child probe reported unexpected behavior: $($result.Output)" }
         $events = @($result.Result.security_events | Where-Object { $_.type -eq 'spawn_attempt' -and $_.source -in @('job_object', 'process_exit') })
         if (-not $events.Count) { throw "events did not report a spawn_attempt from Job Object or the 1816 fallback: $($result.Output)" }
         $inspect = Invoke-AttackJson -Executable $cli -Arguments @('--json', 'inspect', $result.Result.run_id)
